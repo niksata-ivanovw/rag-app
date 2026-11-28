@@ -40,3 +40,9 @@ htmlcov/
 .idea/
 .vscode/
 .DS_Store
+# --- MLflow tracking (local) ---
+mlflow.db
+mlruns/
+# --- Evaluation outputs (local) ---
+evaluation/results/
+mlartifacts/

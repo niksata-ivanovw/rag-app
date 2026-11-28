@@ -1,0 +1,165 @@
+# RAG Assistant
+
+Ask questions about your own Word and PDF documents and get answers with the passages they came from.
+The models run locally with [Ollama](https://ollama.com/), and your documents are stored and processed on
+your own machine in the default setup.
+
+The interface is in Bulgarian. Answers are requested in the language of the question.
+
+---
+
+## Features
+
+- **Private accounts:** each user has their own documents and conversation.
+- **DOCX and PDF upload:** files are checked, split into passages and indexed. Scanned PDFs aren't supported,
+  because there is no OCR.
+- **Grounded answers:** the model is instructed to answer only from the retrieved passages, and to say when
+  the answer isn't there.
+- **Visible sources:** see which passages were retrieved for each answer.
+- **Search scope:** search all documents or just the ones you pick.
+- **Chat controls:** streamed answers, follow-up questions, stop, regenerate and saved history.
+- **Evaluation:** MLflow benchmarks on an English and a Bulgarian question set.
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    UI["React web app"] -->|HTTP + JWT| API["FastAPI backend"]
+    API -->|original files| MinIO[("MinIO")]
+    API -->|users, chunks, vectors, chat| DB[("PostgreSQL + pgvector")]
+    API -->|embeddings and answers| Ollama["Ollama<br/>bge-m3 · qwen3.5:9b"]
+```
+
+**When you upload a document**, the backend checks it, extracts its text, splits it into passages at headings
+and topic changes, creates an embedding for each passage, and stores the passages and the original file.
+
+**When you ask a question**, it turns a follow-up into a standalone question if needed, finds the most similar
+passages among your documents, and streams an answer based on them.
+
+| Layer | Technology |
+|---|---|
+| Frontend | React 19, TypeScript, Vite |
+| Backend | FastAPI, LlamaIndex |
+| Search and data | PostgreSQL with pgvector |
+| File storage | MinIO |
+| Models | Ollama: `bge-m3` (embeddings), `qwen3.5:9b` (answers) |
+| Evaluation | MLflow, Ragas (to generate the Bulgarian questions) |
+
+---
+
+## Quick start
+
+You need Python (developed with 3.15.2), Node.js (`^20.19.0` or `>=22.12.0`), Docker and Ollama.
+
+### 1. Models and services
+
+```bash
+ollama pull bge-m3
+```
+
+```bash
+ollama pull qwen3.5:9b
+```
+
+Create the PostgreSQL and MinIO containers using the
+[commands in the backend guide](backend/README.md#prerequisites). MinIO needs a license file.
+
+### 2. Backend
+
+From the repository root:
+
+```bash
+cd backend
+```
+
+```bash
+python -m venv .venv
+```
+
+```bash
+source .venv/bin/activate
+```
+
+On Windows, use `.venv\Scripts\Activate.ps1` instead of the command above.
+
+```bash
+pip install -r requirements.txt
+```
+
+```bash
+python scripts/migrate.py
+```
+
+```bash
+uvicorn app.main:app --reload --port 8000
+```
+
+To stay logged in after the backend restarts, [set `RAG_JWT_SECRET`](backend/README.md#3-configure-authentication)
+first.
+
+### 3. Frontend
+
+In a second terminal, from the repository root:
+
+```bash
+cd frontend
+```
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+Open <http://localhost:5173> (or the address Vite prints), create an account, upload a document and ask a
+question. The API's interactive documentation is at <http://localhost:8000/docs>.
+
+---
+
+## Evaluation
+
+The project measures answer **correctness**, **faithfulness**, **relevancy** and **context precision**, and
+checks whether the expected files were retrieved. Each full run is logged to MLflow with its settings and a
+question-by-question CSV.
+
+- **English:** a reviewed subset of
+  [`rag-datasets/rag-mini-wikipedia`](https://huggingface.co/datasets/rag-datasets/rag-mini-wikipedia).
+- **Bulgarian:** questions generated with Ragas from local documents, then reviewed. The documents and
+  questions aren't included in this repository.
+
+The same local model writes the answers and judges them, so treat the scores with caution. They aren't an
+independent measure of quality. See the [evaluation guide](backend/README.md#evaluation-with-mlflow).
+
+---
+
+## Repository layout
+
+```text
+.
+├── backend/     # FastAPI API, database migrations, scripts and evaluation
+└── frontend/    # React web app
+```
+
+- [Backend guide](backend/README.md): setup, API reference, ingestion and evaluation
+- [Frontend guide](frontend/README.md): features, configuration and structure
+
+---
+
+## Status and limitations
+
+This is set up for **local development**, not for deployment as it is:
+
+- Database and storage passwords are default values written in the code.
+- The API accepts requests from any origin.
+- The Statistics, History and Settings pages are placeholders.
+- Answers can be wrong or incomplete. Check important ones against the sources.
+
+---
+
+## License
+
+[MIT](backend/LICENSE)
