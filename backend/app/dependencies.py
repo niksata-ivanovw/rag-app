@@ -15,7 +15,7 @@ DB_CONFIG = dict(
 
 class DatabasePool:
     def __init__(self):
-        self.pool = psycopg2.pool.SimpleConnectionPool(minconn=1, maxconn=10, **DB_CONFIG)
+        self.pool = psycopg2.pool.ThreadedConnectionPool(minconn=1, maxconn=10, **DB_CONFIG)
 
     def get_connection(self):
         conn = self.pool.getconn()

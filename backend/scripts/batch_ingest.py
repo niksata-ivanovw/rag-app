@@ -4,6 +4,9 @@ scripts/batch_ingest.py
 CLI script to batch index documents from a folder (e.g., documents/)
 using the production IngestionService.
 
+Files that the user already has (same file name) are skipped before they are
+parsed or embedded, so the script can be stopped and started again safely.
+
 Usage:
     python scripts/batch_ingest.py --email you@example.com
     python scripts/batch_ingest.py --email you@example.com --dir path/to/other_folder
@@ -19,6 +22,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from llama_index.embeddings.ollama import OllamaEmbedding
 from app.dependencies import DatabasePool
+from app.services import document_repository
 from app.services.file_validation import validate_document
 from app.services.ingestion_service import DuplicateDocumentError, IngestionService
 from app.services.storage_service import MinioStorageService
@@ -75,6 +79,7 @@ def batch_ingest(docs_dir: Path, owner_email: str):
 
     total_chunks = 0
     successful_files = 0
+    skipped_files = 0
 
     try:
         for idx, file_path in enumerate(files, start=1):
@@ -82,6 +87,13 @@ def batch_ingest(docs_dir: Path, owner_email: str):
             print(f"[{idx}/{len(files)}] Processing {filename}...", end=" ", flush=True)
 
             try:
+                # Skip files already stored for this user BEFORE parsing/embedding them.
+                # Otherwise the whole file would be vectorized again only to be rejected at the insert.
+                if document_repository.filename_exists(db_pool, user_id, filename):
+                    print("SKIPPED (already ingested)")
+                    skipped_files += 1
+                    continue
+
                 # Read file bytes and pass directly to IngestionService
                 file_bytes = file_path.read_bytes()
                 mime_type = validate_document(filename, file_bytes)
@@ -99,12 +111,15 @@ def batch_ingest(docs_dir: Path, owner_email: str):
                 successful_files += 1
 
             except DuplicateDocumentError:
+                # Only reached if the file was added by another process after the check above
                 print("SKIPPED (this user already has a document with this name)")
+                skipped_files += 1
             except Exception as e:
                 print(f"ERROR: {e}")
 
         print("=" * 50)
         print(f"Successfully processed: {successful_files}/{len(files)} files.")
+        print(f"Skipped (already ingested): {skipped_files} file(s).")
         print(f"Total chunks written to DB: {total_chunks}")
 
     finally:

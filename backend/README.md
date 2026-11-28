@@ -1,205 +1,477 @@
-# RAG Backend API
+# RAG Backend
 
-A production-grade, modular Retrieval-Augmented Generation (RAG) backend built with **FastAPI**, **PostgreSQL (pgvector)**, **Ollama (`bge-m3` & `qwen3.5:9b`)**, **LlamaIndex**, and **MinIO Object Storage**.
+A FastAPI backend for asking questions about your own `.docx` and `.pdf` documents. It uses
+**PostgreSQL + pgvector** for search, **MinIO** for the original files, **LlamaIndex** for the chat engine,
+and local **Ollama** models: `bge-m3` for embeddings and `qwen3.5:9b` for answers.
 
----
-
-## 🏗 Architecture & Overview
-
-The project is structured according to the official **FastAPI "Bigger Applications"** convention with strict separation between API routing, dependency injection, and core business logic:
-
-* **Object Storage (MinIO):** Stores the raw, unmodified `.docx` and `.pdf` files (S3-compatible).
-* **Vector Database (PostgreSQL + pgvector):** Stores parsed text chunks, rich metadata (filename, page, chunk index, section), and vector embeddings.
-* **Embeddings (Ollama `bge-m3`):** High-quality multilingual embeddings (1024 dimensions) with startup pre-warming.
-* **LLM Generation (Ollama `qwen3.5:9b` via LlamaIndex):** Grounded question-answering with strict context constraints.
-* **Chunking Engine:** Structure-aware, regex-driven chunking with heading/paragraph heuristics and boundary preservation.
+The web interface is in [`../frontend`](../frontend/README.md).
 
 ---
 
-## 📂 Project Structure
+## Architecture
+
+| Part | What it does |
+|---|---|
+| **Accounts** | Email + password login with JWT access tokens. Each user sees and searches only their own documents and chat. |
+| **MinIO** | Stores the original files in the `rag-documents` bucket, under a separate path per user. |
+| **PostgreSQL + pgvector** | Stores users, documents, chunks with their embeddings (1024 dimensions) and chat history. |
+| **Parsers** | Turn DOCX and PDF files into paragraphs, headings and table rows. |
+| **Chunking** | Splits at headings first. Long sections are also split where the topic changes, measured with embeddings. Chunks aim for 300–1200 characters and don't overlap. |
+| **Retrieval** | Exact cosine similarity search over the chunks the user is allowed to search. |
+| **Chat engine** | LlamaIndex condense-plus-context: rewrites a follow-up into a standalone question, retrieves chunks, and answers only from them, in the question's language. |
+
+When a search is limited to some documents, earlier answers that came from other documents are left out of
+the history given to the model for the new answer.
+
+---
+
+## Project structure
 
 ```text
-rag-backend/
+backend/
 ├── app/
-│   ├── main.py                  # Entry point, CORS, lifespan startup/shutdown, routing
-│   ├── dependencies.py          # Shared dependencies (DB pool, Ollama models, MinIO client)
-│   │
-│   ├── schemas/                 # Pydantic data validation schemas
-│   │   ├── query.py             # QueryRequest, QueryResponse, ChunkSource
-│   │   └── upload.py            # UploadResponse
-│   │
-│   ├── routers/                 # Thin HTTP controllers
-│   │   ├── query.py             # POST /query
-│   │   └── upload.py            # POST /upload
-│   │
-│   └── services/                # Decoupled business logic
-│       ├── parsers/             # DOCX and PDF block parsers
-│       ├── chunking.py          # Structure-first & regex chunking algorithm
-│       ├── retriever.py         # pgvector cosine similarity search
-│       ├── storage_service.py   # MinIO S3 object storage operations
-│       ├── ingestion_service.py # Parse -> chunk -> embed -> pgvector pipeline
-│       └── rag_service.py       # Context assembly & LLM generation via LlamaIndex
-│
-├── scripts/                     # Standalone CLI tools & utilities
-│   ├── batch_ingest.py          # Batch indexing of local document directories
-│   ├── migrate.py               # Applies the SQL migrations in migrations/
-│   ├── test_search.py           # Quick CLI semantic search verification
-│   └── print_content.py         # Document parsing debug utility
-│
-├── requirements.txt             # Project dependencies
-└── README.md
+│   ├── main.py                  # Entry point: startup and shutdown, CORS, routers, /health
+│   ├── dependencies.py          # Database settings, connection pool, shared dependencies
+│   ├── security.py              # Reads the JWT and loads the current user
+│   ├── routers/                 # auth, documents, upload, query
+│   ├── schemas/                 # Pydantic request and response models
+│   └── services/
+│       ├── parsers/             # DOCX and PDF parsers
+│       ├── chunking.py          # Heading-based and semantic chunking
+│       ├── ingestion_service.py # Parse -> chunk -> embed -> store
+│       ├── file_validation.py   # Checks that an upload really is a readable PDF or DOCX
+│       ├── document_repository.py
+│       ├── retriever.py         # pgvector search
+│       ├── chat_service.py      # LlamaIndex chat engine and prompts
+│       ├── chat_history.py      # Saved conversation, one per user
+│       ├── auth_service.py      # bcrypt password hashing and JWTs
+│       └── storage_service.py   # MinIO operations
+├── evaluation/                  # MLflow evaluation of the RAG (not part of the API)
+├── migrations/                  # Numbered SQL files
+├── scripts/
+│   ├── migrate.py               # Applies the migrations
+│   ├── batch_ingest.py          # Ingests a folder of documents for one user
+│   └── build_mini_wikipedia_subset.py  # Builds the English evaluation data
+└── requirements.txt
 ```
+
+All commands below are run from the `backend/` folder.
 
 ---
 
-## ⚙️ Prerequisites & Infrastructure
+## Prerequisites
 
-### 1. Ollama Models
-Ensure [Ollama](https://ollama.com/) is installed and running, then pull the required models:
+- **Python.** Developed with Python 3.15.2.
+- **Docker**, for PostgreSQL and MinIO.
+- **[Ollama](https://ollama.com/)**, running on `localhost:11434` with both models:
+
+  ```bash
+  ollama pull bge-m3
+  ollama pull qwen3.5:9b
+  ```
+
+### PostgreSQL with pgvector (port 5433)
+
 ```bash
-ollama pull bge-m3
-ollama pull qwen3.5:9b
+docker run -d --name pgvector-rag \
+  -e POSTGRES_DB=rag_database \
+  -e POSTGRES_USER=postgres \
+  -e POSTGRES_PASSWORD=secret \
+  -p 5433:5432 \
+  ankane/pgvector
 ```
 
-### 2. Docker Containers
+### MinIO (ports 9000 and 9001)
 
-* **PostgreSQL with pgvector (Port 5433):**
-  ```bash
-  docker run -d --name pgvector-rag \
-    -e POSTGRES_DB=rag_database \
-    -e POSTGRES_USER=postgres \
-    -e POSTGRES_PASSWORD=secret \
-    -p 5433:5432 \
-    ankane/pgvector
-  ```
+The project runs MinIO's AIStor image, which is started with a license file that you get from MinIO.
+Replace `/path/to/minio.license` with the location of yours:
 
-* **MinIO Object Storage (Ports 9000 & 9001):**
-  ```bash
-  docker run -d --name rag-minio \
-    -p 9000:9000 \
-    -p 9001:9001 \
-    -e MINIO_ROOT_USER=minioadmin \
-    -e MINIO_ROOT_PASSWORD=minioadmin \
-    minio/minio server /data --console-address ":9001"
-  ```
-  * **MinIO Web Console:** [http://localhost:9001](http://localhost:9001) (User: `minioadmin` / Pass: `minioadmin`)
+```bash
+docker run -d --name rag-minio \
+  -p 9000:9000 -p 9001:9001 \
+  -e MINIO_ROOT_USER=minioadmin \
+  -e MINIO_ROOT_PASSWORD=minioadmin \
+  -v rag-minio-data:/data \
+  -v /path/to/minio.license:/minio.license \
+  quay.io/minio/aistor/minio:latest \
+  minio server /data --license /minio.license --console-address :9001
+```
+
+The MinIO web console is at <http://localhost:9001> (user and password: `minioadmin`).
+
+If the containers already exist, start them with:
+
+```bash
+docker start pgvector-rag rag-minio
+```
+
+> **Local development only.** The database and MinIO connection settings, including these default passwords,
+> are written in `app/dependencies.py` and `app/services/storage_service.py`. CORS allows every origin.
+> Change all of this before exposing the API to a network.
 
 ---
 
-## 🚀 Getting Started
+## Getting started
 
-### 1. Environment Setup
+### 1. Install the dependencies
+
 ```bash
-# Clone the repository
-git clone <repo-url>
-cd rag-backend
+python -m venv .venv
+```
 
-# Activate your virtual environment
-# Windows:
-.venv\Scripts\Activate.ps1
-# Linux/macOS:
+Activate the environment. On Linux or macOS:
+
+```bash
 source .venv/bin/activate
+```
 
-# Install dependencies
+On Windows (PowerShell):
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+Then install:
+
+```bash
 pip install -r requirements.txt
 ```
 
-### 2. Create / Update the Database Schema
-```bash
-python scripts/migrate.py            # applies pending SQL files from migrations/, each exactly once
-python scripts/migrate.py --status   # shows applied / pending migrations
-```
-Tables: `users`, `documents` (each owned by a user), `document_chunks` (each belongs to a document),
-`chat_messages` (one persistent conversation per user; survives restarts).
-A user only ever sees and searches their own documents and chat.
+### 2. Create or update the database schema
 
-### 3. Configure Authentication
-Users log in with email + password and get a JWT access token (`Authorization: Bearer <token>`).
-Every document, upload and query endpoint requires it; only `/auth/register`, `/auth/login` and `/health` are public.
+```bash
+python scripts/migrate.py
+```
+
+Each file in `migrations/` is applied once. To see what is applied or pending without changing anything:
+
+```bash
+python scripts/migrate.py --status
+```
+
+The tables are `users`, `documents`, `document_chunks` and `chat_messages`.
+
+> **Upgrading a database from before user accounts:** migration `0002` empties `document_chunks`.
+> Upload the documents again afterwards.
+
+### 3. Configure authentication
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `RAG_JWT_SECRET` | random per start | Secret that signs tokens. **Set it** (e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"`), otherwise every restart logs everyone out. |
-| `RAG_JWT_EXPIRE_MINUTES` | `720` | Token lifetime (12 h). |
+| `RAG_JWT_SECRET` | random on every start | Signs the tokens. **Set it**, otherwise every restart logs everyone out. |
+| `RAG_JWT_EXPIRE_MINUTES` | `720` | Token lifetime (12 hours). |
+
+To generate a secret:
 
 ```bash
-curl -X POST localhost:8000/auth/register -H "Content-Type: application/json" -d '{"email":"me@example.com","password":"a-long-passphrase"}'
-curl -X POST localhost:8000/auth/login -d "username=me@example.com&password=a-long-passphrase"   # -> {"access_token": ...}
-curl localhost:8000/documents -H "Authorization: Bearer <access_token>"
+python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
-In Swagger (`/docs`), use the **Authorize** button with the same email/password.
 
-### 4. Run the FastAPI Application
+The API reads these from the environment. It doesn't load a `.env` file.
+
+### 4. Run the API
+
 ```bash
 uvicorn app.main:app --reload --port 8000
 ```
-During startup, the application pre-warms the `bge-m3` embedding model and `qwen3.5:9b` in memory to eliminate cold-start latency for the first request.
 
-* **Swagger UI:** [http://localhost:8000/docs](http://localhost:8000/docs)
-* **ReDoc:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
-* **Health Check:** [http://localhost:8000/health](http://localhost:8000/health)
+At startup the API tries to load both models into Ollama, so the first request doesn't have to wait for them.
+If that fails, it logs a warning and starts anyway.
 
----
-
-## 📡 API Endpoints
-
-### 1. `POST /query`
-Performs semantic search against `document_chunks` using cosine distance (`<=>`), feeds retrieved context to the LLM, and returns the generated answer with source citations.
-
-* **Request Body:**
-  ```json
-  {
-    "question": "Кои са образите в 'Аз искам да те помня все така'?",
-    "top_k": 3
-  }
-  ```
-
-* **Response Example:**
-  ```json
-  {
-    "question": "Кои са образите в 'Аз искам да те помня все така'?",
-    "answer": "Основните образи са на лирическия аз и любимата, представени в мига на неизбежна раздяла...",
-    "sources": [
-      {
-        "content": "Аз искам да те помня все така: бездомна, безнадеждна и унила...",
-        "similarity_score": 0.8732,
-        "file_name": "az_iskam_da_te_pomnq_vse_taka_dimcho_debelqnov.docx",
-        "page": 1,
-        "chunk_index": 0,
-        "section": "1. Образи и мотиви"
-      }
-    ]
-  }
-  ```
-
-### 2. `POST /upload`
-Uploads a `.docx` or `.pdf` file via `multipart/form-data`.
-1. Uploads original binary to MinIO bucket `rag-documents`.
-2. Extracts structured text blocks.
-3. Chunks text using regex & structural boundaries.
-4. Computes embeddings via `bge-m3`.
-5. Indexes chunks and metadata into PostgreSQL `document_chunks`.
-
-* **Response Example:**
-  ```json
-  {
-    "filename": "obqva.docx",
-    "minio_bucket": "rag-documents",
-    "chunks_indexed": 12,
-    "status": "completed",
-    "message": "File successfully stored in MinIO and indexed into pgvector."
-  }
-  ```
+- Swagger UI: <http://localhost:8000/docs>
+- ReDoc: <http://localhost:8000/redoc>
+- Health check: <http://localhost:8000/health>
 
 ---
 
-## 🛠 CLI Scripts
+## API
 
-* **Batch Ingest Local Documents:**
-  ```bash
-  python scripts/batch_ingest.py --email owner@example.com --dir path/to/folder   # the user must already exist
-  ```
-* **CLI Semantic Search Test:**
-  ```bash
-  python scripts/test_search.py
-  ```
+Only `/auth/register`, `/auth/login`, `/health` and `/` (plus the API docs pages) work without a token.
+Everything else needs the header `Authorization: Bearer <token>`.
+
+| Method and path | Purpose |
+|---|---|
+| `POST /auth/register` | Create an account. Password: at least 8 characters, at most 72 bytes in UTF-8 (about 36 Cyrillic letters). |
+| `POST /auth/login` | Get a token. Form fields `username` (the email) and `password`. |
+| `GET /auth/me` | The logged-in user. |
+| `POST /documents` | Upload and index a `.docx` or `.pdf` (`multipart/form-data`, field `file`). `POST /upload` does the same. |
+| `GET /documents` | List your documents with size, chunk count and status. |
+| `DELETE /documents/{id}` | Delete a document, its chunks and its stored file. |
+| `POST /query` | Ask a question and get the whole answer at once. |
+| `POST /query/stream` | Ask a question and receive the answer as it is generated. |
+| `GET /query/session` | Your saved conversation. |
+| `DELETE /query/session` | Clear your conversation. |
+
+### Log in
+
+```bash
+curl -X POST localhost:8000/auth/register -H "Content-Type: application/json" -d '{"email":"me@example.com","password":"a-long-passphrase"}'
+```
+
+```bash
+curl -X POST localhost:8000/auth/login -d "username=me@example.com&password=a-long-passphrase"
+```
+
+In Swagger, use the **Authorize** button with the same email and password.
+
+### Upload a document
+
+Before anything is stored, the API checks the file's content, not just its extension.
+
+| Status | Meaning |
+|---|---|
+| `409` | You already have a document with this file name. |
+| `415` | Unsupported extension, empty file, content that doesn't match the extension, or a file that can't be opened. |
+
+There is no OCR. A scanned PDF with no text layer has no chunks to search, and `GET /documents` shows it
+as `uploaded_only` instead of `indexed`.
+
+```json
+{
+  "document_id": 12,
+  "filename": "obqva.docx",
+  "minio_bucket": "rag-documents",
+  "chunks_indexed": 12,
+  "status": "completed",
+  "message": "obqva.docx has been successfully processed and 12 chunks were created."
+}
+```
+
+### Ask a question
+
+`POST /query` and `POST /query/stream` take the same body:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `question` | required | At least 2 characters. |
+| `top_k` | `3` | Number of chunks to retrieve (1–10). |
+| `document_ids` | all documents | Search only these documents (ids from `GET /documents`, at most 200). |
+| `regenerate` | `false` | Replace the answer to the last question. Send the same question again. |
+
+Response from `POST /query` (values shortened):
+
+```json
+{
+  "question": "Кои са образите в „Аз искам да те помня все така“?",
+  "answer": "…",
+  "sources": [
+    {
+      "content": "…",
+      "similarity_score": 0.87,
+      "file_name": "debelyanov.docx",
+      "page": null,
+      "chunk_index": 5,
+      "section": "7. Лирически образи",
+      "metadata": {}
+    }
+  ]
+}
+```
+
+`page` is currently always `null`, because chunks don't record page numbers.
+
+`POST /query/stream` returns NDJSON, one JSON object per line:
+
+| Event | When |
+|---|---|
+| `{"type": "sources", "sources": [...]}` | Once, before the answer |
+| `{"type": "token", "content": "..."}` | For each generated piece of text |
+| `{"type": "done"}` | At the end |
+| `{"type": "error", "detail": "..."}` | If generation fails partway |
+
+If the client disconnects (for example, the user presses Stop), generation is cancelled and the part already
+sent is saved with the status `stopped`.
+
+### Chat history
+
+Each account has one conversation, saved in the database, so it survives restarts and is the same in every
+browser. Only one answer per account can be generated at a time. A second question sent meanwhile gets
+`409`. An answer left unfinished by a crash stops blocking new questions after 10 minutes.
+
+---
+
+## Ingest a folder of documents
+
+```bash
+python scripts/batch_ingest.py --email owner@example.com --dir path/to/folder
+```
+
+The account must already exist. The script reads the `.docx` and `.pdf` files directly inside the folder
+(default: `documents/`) and skips names that account already has, so you can safely run it again.
+
+---
+
+## Evaluation with MLflow
+
+`evaluation/` measures the RAG on two question sets:
+
+| Dataset | Content |
+|---|---|
+| `mini_wikipedia` | English questions from [`rag-datasets/rag-mini-wikipedia`](https://huggingface.co/datasets/rag-datasets/rag-mini-wikipedia), each passage stored as its own DOCX file. Reviewed against the passages, with defective questions dropped or corrected. |
+| `bg` | Bulgarian questions generated with Ragas from your own Bulgarian documents, then reviewed. |
+
+The documents, question sets, results, credentials and MLflow data are **ignored by Git**, so a fresh clone
+doesn't include them. Back up anything you can't recreate, especially the reviewed Bulgarian set.
+
+### What is measured
+
+Every question goes through the same chat engine as the API, with an empty history.
+
+| Metric | Meaning |
+|---|---|
+| `correctness` | Does the answer give the key fact of the reference answer? |
+| `faithfulness` | Is every claim in the answer supported by the retrieved chunks? |
+| `answer_relevancy` | Does the answer respond to the question? |
+| `context_precision` | Are the useful chunks ranked above the others? |
+| `retrieval_hit_at_k` | Was at least one correct **file** retrieved? |
+| `retrieval_all_gold_at_k` | Were all the correct files retrieved? |
+
+A file hit doesn't mean the right passage was retrieved. This matters for long documents with many chunks.
+
+MLflow also records the settings of each run (models, `top_k`, chunk settings, dataset fingerprint, corpus
+size) and saves a CSV with every question, answer, context, score and judge reason.
+
+> **Limitation:** the judge is the same local model (`qwen3.5:9b`) that writes the answers. The judge prompts
+> tell it that it is grading its own work, but this doesn't remove the bias. Scores may be too favourable,
+> so read the failed and surprising rows yourself.
+
+The evaluation uses `mlflow.genai.evaluate()` with custom judges built with `make_judge`.
+
+### Start MLflow
+
+Run this from `backend/` and leave it running. Saved artifacts go to `mlartifacts/` in the folder you start it from.
+
+```bash
+mlflow ui --host 127.0.0.1 --port 5000 --backend-store-uri sqlite:///evaluation/mlflow.db
+```
+
+The UI is at <http://127.0.0.1:5000>.
+
+### Set up a dataset
+
+Ollama, both containers and the database migrations must be ready. Each dataset has its own account,
+because a search covers all of an account's documents. Ingest only that dataset's documents into it.
+
+**English.** The build script downloads the dataset and recreates `eval_documents/mini_wikipedia/` and its
+`questions.jsonl`. Anything you added to that documents folder is deleted.
+
+```bash
+python scripts/build_mini_wikipedia_subset.py
+```
+
+```bash
+python evaluation/setup_eval_account.py --dataset mini_wikipedia
+```
+
+```bash
+python scripts/batch_ingest.py --email eval-bench@example.com --dir eval_documents/mini_wikipedia
+```
+
+**Bulgarian.** First put your `.docx` and `.pdf` files in `eval_documents/bg/`.
+
+```bash
+python evaluation/setup_eval_account.py --dataset bg
+```
+
+```bash
+python scripts/batch_ingest.py --email eval-bench-bg@example.com --dir eval_documents/bg
+```
+
+The setup script adds each new account's email and a random password to `evaluation/.env`.
+
+To add another dataset, add its account to `evaluation/eval_accounts.py`.
+
+### Generate the Bulgarian questions
+
+Skip this if you already have `evaluation/datasets/bg/questions.jsonl`. The model's output differs between
+runs, so a new run gives different questions.
+
+1. Generate samples. They are written to `evaluation/datasets/bg/testset_raw.jsonl`:
+
+   ```bash
+   python evaluation/generate_testset.py --dataset bg --size 30
+   ```
+
+2. Ragas may write nothing about a document that differs a lot from the others. To generate extra samples from
+   one file, give part of its name and a tag:
+
+   ```bash
+   python evaluation/generate_testset.py --dataset bg --size 6 --only "part-of-file-name" --tag extra
+   ```
+
+3. Read every sample against the documents. Record your decisions in `evaluation/datasets/bg/review.json`:
+
+   ```json
+   {
+     "dropped": {"bg-002": "reason"},
+     "corrected": {"bg-003": {"question": "…", "answer": "…", "gold_files": ["file.docx"], "reason": "…"}}
+   }
+   ```
+
+   In a correction, include only the fields you are changing, plus the reason.
+
+4. Build the final `questions.jsonl` from the raw samples and your review:
+
+   ```bash
+   python evaluation/generate_testset.py --dataset bg --apply-review
+   ```
+
+An existing raw file isn't overwritten without `--force`. `--reuse-graph` reuses the saved knowledge graph.
+The generation instructions are written for Bulgarian.
+
+Each line of `questions.jsonl` needs `question_id`, `question`, `answer` and `gold_file`. A question that
+needs several files can also list them in `gold_files`.
+
+### Run an evaluation
+
+Check the judge prompts on cases with known verdicts. Do this after changing a prompt or the judge model:
+
+```bash
+python evaluation/check_judges.py
+```
+
+The script exits with an error if any case fails. One English faithfulness case (the question about Ford's
+nomination) failed in the latest check.
+
+Try a few questions first:
+
+```bash
+python evaluation/run_baseline.py --dataset bg --limit 3
+```
+
+Then run the full baseline for each dataset:
+
+```bash
+python evaluation/run_baseline.py --dataset mini_wikipedia
+```
+
+```bash
+python evaluation/run_baseline.py --dataset bg
+```
+
+| Option | Meaning |
+|---|---|
+| `--limit N` | Only the first N questions. |
+| `--ids a,b,c` | Only these question ids. |
+| `--top-k N` | Number of retrieved chunks (default 3). |
+| `--predict-only` | Answer the questions without judging them. |
+| `--experiment NAME` | MLflow experiment (default `rag-baseline`). |
+
+Full runs are named `baseline-<dataset>`, partial runs `pilot-<dataset>`, and runs without judging
+`predict-only-<dataset>`. A run with a missing answer or score is renamed `incomplete-…` and marked as
+failed; don't use its averages. CSV copies are also saved in `evaluation/results/`.
+
+The runner warns if the account contains documents that aren't in `eval_documents/<dataset>/`, because they
+can change the results. It stops if a required file hasn't been ingested.
+
+| Variable | Default |
+|---|---|
+| `MLFLOW_TRACKING_URI` | `http://127.0.0.1:5000` |
+| `EVAL_JUDGE_MODEL` | `openai:/qwen3.5:9b` |
+| `EVAL_JUDGE_BASE_URL` | `http://localhost:11434/v1/chat/completions` (Ollama's OpenAI-compatible endpoint) |
+
+---
+
+## License
+
+[MIT](LICENSE)

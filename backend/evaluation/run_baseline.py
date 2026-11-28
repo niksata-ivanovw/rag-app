@@ -1,0 +1,425 @@
+"""
+evaluation/run_baseline.py
+
+Baseline RAG evaluation with MLflow GenAI evaluation.
+
+For every question in a dataset's questions.jsonl:
+  1. answer it with the app's own chat engine (build_chat_engine: same retrieval, prompt and model
+     settings as the /query endpoint, with an empty chat history), as the dataset's own eval account
+     (eval_accounts.py),
+  2. grade the answer with the judges in judges.py (the same local model, told it grades itself).
+
+Everything is logged to the MLflow server (MLFLOW_TRACKING_URI, default http://127.0.0.1:5000):
+  - params:    embedding model, LLM, judge model, top_k, chunk sizes and overlap, dataset
+  - metrics:   mean correctness, faithfulness, answer_relevancy, context_precision,
+               retrieval_hit_at_k (a gold file was retrieved), retrieval_all_gold_at_k (all of them
+               were; differs only for questions with several gold files), failed_predictions,
+               missing_scores
+  - artifacts: results CSV, one row per question: question, answer, context, ground_truth,
+               each score with the judge's reason, and which metrics failed
+
+Run names: baseline-<dataset> (all questions), pilot-<dataset> (--limit), predict-only-<dataset>.
+A run with a missing answer or score is renamed incomplete-..., marked FAILED and exits with an
+error: its means leave out the missing rows, so they are not a result.
+
+Usage (from backend/):
+    .venv/bin/python evaluation/run_baseline.py --dataset mini_wikipedia
+    .venv/bin/python evaluation/run_baseline.py --dataset mini_wikipedia --limit 3        # pilot
+    .venv/bin/python evaluation/run_baseline.py --dataset bg --ids bg-001,bg-033          # pilot
+    .venv/bin/python evaluation/run_baseline.py --dataset mini_wikipedia --predict-only   # no judge
+"""
+import argparse
+import hashlib
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+EVAL_DIR = Path(__file__).resolve().parent
+ROOT = EVAL_DIR.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(EVAL_DIR))
+
+load_dotenv(EVAL_DIR / ".env")
+
+# Without this MLflow writes to a local ./mlflow.db instead of the server
+os.environ.setdefault("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+# One question and one judge call at a time. MLflow's default is 10 in parallel; one local Ollama
+# can't keep up, so requests queue past their timeouts and answers are lost.
+os.environ.setdefault("MLFLOW_GENAI_EVAL_MAX_WORKERS", "1")
+os.environ.setdefault("MLFLOW_GENAI_EVAL_MAX_SCORER_WORKERS", "1")
+
+import mlflow
+import pandas as pd
+from llama_index.core.schema import MetadataMode
+from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.llms.ollama import Ollama
+
+from app.dependencies import DatabasePool
+from app.services.chat_service import PgVectorRetriever, build_chat_engine
+from app.services.retriever import VectorRetrieverService
+from eval_accounts import ACCOUNTS
+
+# Chunking used at ingestion (app/services/ingestion_service.py). Logged as params so runs stay comparable.
+CHUNK_MIN_CHARS = 300
+CHUNK_MAX_CHARS = 1200
+CHUNK_OVERLAP = 0  # the chunker does not overlap chunks
+CHUNK_PERCENTILE = 90
+
+EMBED_MODEL = "bge-m3"
+LLM_MODEL = "qwen3.5:9b"
+OLLAMA_URL = "http://localhost:11434"
+
+# Longest one scorer may take (context_precision makes one judge call per retrieved chunk).
+# It starts when the scorer starts, so waiting for a worker doesn't count against it.
+SCORER_TIMEOUT_S = 300
+
+METRICS = ("correctness", "faithfulness", "answer_relevancy", "context_precision")
+
+
+def dataset_fingerprint(questions: list[dict]) -> str:
+    """Changes whenever any question, reference answer or gold file does."""
+    return hashlib.sha256(json.dumps(questions, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+
+
+def load_questions(dataset: str, limit: int | None) -> list[dict]:
+    path = EVAL_DIR / "datasets" / dataset / "questions.jsonl"
+    with open(path, encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f]
+    texts = [r["question"] for r in rows]
+    if len(set(texts)) != len(texts):
+        # Traces are matched back to their dataset row by the question text
+        raise SystemExit(f"{path} contains the same question more than once.")
+    return rows[:limit] if limit else rows
+
+
+def eval_email(dataset: str) -> str:
+    """No fallback to another dataset's account: the run would search the wrong documents."""
+    if dataset not in ACCOUNTS:
+        raise SystemExit(f"No eval account for {dataset!r}. Add it to evaluation/eval_accounts.py.")
+    variable = f"EVAL_USER_EMAIL{ACCOUNTS[dataset][1]}"
+    if variable not in os.environ:
+        raise SystemExit(f"{variable} is not set. Run evaluation/setup_eval_account.py --dataset {dataset}.")
+    return os.environ[variable]
+
+
+def gold_files_of(question: dict) -> list[str]:
+    return question.get("gold_files") or [question["gold_file"]]
+
+
+def find_corpus(email: str) -> tuple[int, dict[str, int]]:
+    """The account's id and its documents as {file name: number of chunks}."""
+    db_pool = DatabasePool()
+    conn = db_pool.get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM users WHERE email = %s", (email.strip().lower(),))
+            row = cur.fetchone()
+            if row is None:
+                raise SystemExit(f"No user {email}. Run evaluation/setup_eval_account.py first.")
+            cur.execute(
+                """SELECT d.filename, COUNT(c.document_id) FROM documents d
+                   LEFT JOIN document_chunks c ON c.document_id = d.id
+                   WHERE d.user_id = %s GROUP BY d.id, d.filename""",
+                (row[0],),
+            )
+            return row[0], dict(cur.fetchall())
+    finally:
+        db_pool.release_connection(conn)
+        db_pool.close_all()
+
+
+def check_corpus(dataset: str, corpus: dict[str, int], questions: list[dict]) -> list[str]:
+    """
+    Stops if a gold file isn't ingested. Returns the account's documents that aren't in
+    eval_documents/<dataset>/: they take part in retrieval, so scores may not be comparable.
+    """
+    missing = sorted({f for q in questions for f in gold_files_of(q) if not corpus.get(f)})
+    if missing:
+        raise SystemExit(f"Gold files not ingested for the {dataset} eval account: {missing}")
+    folder = ROOT / "eval_documents" / dataset
+    expected = {p.name for p in folder.iterdir()} if folder.is_dir() else set()
+    unexpected = sorted(set(corpus) - expected)
+    if unexpected:
+        print(f"WARNING: {len(unexpected)} document(s) in this account are not in {folder}:\n  "
+              + "\n  ".join(unexpected), flush=True)
+    return unexpected
+
+
+class Pipeline:
+    """The app's chat engine for one account: single turn, all of the account's documents."""
+
+    def __init__(self, user_id: int, top_k: int):
+        self.user_id = user_id
+        self.top_k = top_k
+        self.retriever_service = VectorRetrieverService(
+            DatabasePool(), OllamaEmbedding(model_name=EMBED_MODEL, base_url=OLLAMA_URL)
+        )
+        # Same settings as the app's startup (app/main.py); temperature is left unset there too
+        self.llm = Ollama(model=LLM_MODEL, base_url=OLLAMA_URL, request_timeout=120.0, thinking=False)
+
+    @mlflow.trace(name="predict")
+    def predict(self, question: str) -> dict:
+        retriever = PgVectorRetriever(self.retriever_service, user_id=self.user_id, top_k=self.top_k)
+        engine = build_chat_engine(retriever, self.llm, history=[], condense_llm=self.llm)
+        response = engine.chat(question)
+        return {
+            "answer": response.response,
+            "chunks": [
+                {
+                    "file_name": node.node.metadata.get("file_name"),
+                    "score": node.score,
+                    # The text exactly as the LLM saw it, including the metadata lines
+                    "text": node.node.get_content(metadata_mode=MetadataMode.LLM),
+                }
+                for node in response.source_nodes
+            ],
+        }
+
+
+def join_chunks(chunks: list[dict]) -> str:
+    return "\n\n---\n\n".join(c["text"] for c in chunks)
+
+
+def has_answer(output) -> bool:
+    return bool(output and (output.get("answer") or "").strip())
+
+
+def build_scorers(judges):
+    """
+    Each scorer passes its judge exactly what it needs. A failed prediction or judge call raises,
+    so it is recorded as a missing score and never as a pass or a fail.
+    """
+    from mlflow.entities import AssessmentSource, Feedback
+    from mlflow.genai.scorers import scorer
+
+    def answer_of(outputs) -> str:
+        if not has_answer(outputs):
+            raise ValueError("no answer to grade: the prediction failed")
+        return outputs["answer"]
+
+    @scorer(name="correctness", timeout=SCORER_TIMEOUT_S)
+    def correctness(inputs, outputs, expectations):
+        question = judges.with_reference(f"Question: {inputs['question']}", expectations["expected_response"])
+        return judges.CORRECTNESS(inputs=question, outputs=answer_of(outputs))
+
+    @scorer(name="faithfulness", timeout=SCORER_TIMEOUT_S)
+    def faithfulness(inputs, outputs):
+        answer = answer_of(outputs)
+        return judges.FAITHFULNESS(
+            inputs=judges.with_context(inputs["question"], join_chunks(outputs["chunks"])), outputs=answer
+        )
+
+    @scorer(name="answer_relevancy", timeout=SCORER_TIMEOUT_S)
+    def answer_relevancy(inputs, outputs):
+        return judges.ANSWER_RELEVANCY(inputs=inputs["question"], outputs=answer_of(outputs))
+
+    @scorer(name="context_precision", timeout=SCORER_TIMEOUT_S)
+    def context_precision(inputs, outputs, expectations):
+        answer_of(outputs)  # without a prediction there are no retrieved chunks to grade
+        verdicts, reasons = [], []
+        for rank, chunk in enumerate(outputs["chunks"], start=1):
+            passage = judges.with_context(inputs["question"], chunk["text"])
+            feedback = judges.CHUNK_RELEVANCE(
+                inputs=judges.with_reference(passage, expectations["expected_response"])
+            )
+            if feedback.error or feedback.value is None:
+                raise ValueError(f"judge failed on the chunk at rank {rank}: {feedback.error}")
+            verdicts.append(bool(feedback.value))
+            label = "relevant" if feedback.value else "not relevant"
+            reasons.append(f"rank {rank} ({chunk['file_name']}) {label}: {feedback.rationale}")
+        return Feedback(
+            name="context_precision",
+            value=judges.average_precision(verdicts),
+            rationale="\n".join(reasons) or "nothing was retrieved",
+            source=AssessmentSource(source_type="LLM_JUDGE", source_id=judges.JUDGE_MODEL),
+        )
+
+    return [correctness, faithfulness, answer_relevancy, context_precision]
+
+
+def make_row(question: dict, output, scores: dict | None, error: str, trace_id: str) -> dict:
+    """
+    One CSV row. `scores` maps metric -> (value, reason, error), or is None when nothing was judged.
+    `failed_metrics` lists the judges that rejected the question (context_precision: no relevant chunk).
+    """
+    output = output or {}
+    chunks = output.get("chunks", [])
+    files = [c["file_name"] or "" for c in chunks]
+    gold_files = gold_files_of(question)
+    ranks = [files.index(f) + 1 for f in gold_files if f in files]
+    row = {
+        "question_id": question["question_id"],
+        "question": question["question"],
+        "answer": output.get("answer", ""),
+        "context": join_chunks(chunks),
+        "ground_truth": question["answer"],
+        "retrieved_files": ", ".join(files),
+        "gold_files": ", ".join(gold_files),
+        "gold_file_rank": min(ranks) if ranks else None,  # best rank of any gold file
+        "gold_file_retrieved": bool(ranks),
+        "all_gold_files_retrieved": len(ranks) == len(gold_files),
+    }
+    errors = [error] if error else []
+    if scores is not None:
+        failed = []
+        for metric in METRICS:
+            value, reason, metric_error = scores.get(metric, (None, "", "no score was recorded"))
+            row[metric] = value
+            row[f"{metric}_reason"] = reason
+            if value is None:
+                errors.append(f"{metric}: {metric_error}")
+            elif value == 0:  # False, or a context precision of 0.0
+                failed.append(metric)
+        row["failed_metrics"] = ", ".join(failed)
+    row["error"] = " | ".join(errors)
+    row["trace_id"] = trace_id
+    return row
+
+
+def rows_from_traces(trace_ids: list[str], questions: list[dict]) -> list[dict]:
+    """Reads answers, scores, reasons and errors back from the evaluation's traces, in dataset order."""
+    traces = {}
+    for trace_id in trace_ids:
+        trace = mlflow.get_trace(trace_id)
+        traces[json.loads(trace.data.request)["question"]] = trace
+
+    rows = []
+    for q in questions:
+        trace = traces.get(q["question"])
+        if trace is None:
+            rows.append(make_row(q, None, {}, "no trace for this question", ""))
+            continue
+        root = next(s for s in trace.data.spans if s.parent_id is None)
+        output = root.outputs if isinstance(root.outputs, dict) else None
+        error = ""
+        if not has_answer(output):
+            messages = [str(e.attributes.get("exception.message", "")) for e in root.events]
+            error = "prediction failed: " + (" ".join(m for m in messages if m) or "empty answer")
+        scores = {}
+        for a in trace.info.assessments or []:
+            if a.name in METRICS and a.feedback is not None and a.valid is not False:
+                failure = a.feedback.error
+                scores[a.name] = (
+                    a.feedback.value,
+                    a.rationale or "",
+                    failure.error_message if failure else "",
+                )
+        rows.append(make_row(q, output, scores, error, trace.info.trace_id))
+    return rows
+
+
+def predict_only_rows(pipeline: Pipeline, questions: list[dict]) -> list[dict]:
+    rows = []
+    for i, q in enumerate(questions, start=1):
+        try:
+            output, error = pipeline.predict(q["question"]), ""
+            if not has_answer(output):
+                error = "prediction failed: empty answer"
+        except Exception as e:
+            output, error = None, f"prediction failed: {e}"
+        rows.append(make_row(q, output, None, error, ""))
+        print(f"[{i}/{len(questions)}] {q['question_id']} {'FAILED' if error else 'done'}", flush=True)
+    return rows
+
+
+def run(args):
+    questions = load_questions(args.dataset, args.limit)
+    total = len(load_questions(args.dataset, None))
+    if args.ids:
+        wanted = args.ids.split(",")
+        questions = [q for q in questions if q["question_id"] in wanted]
+        if len(questions) != len(wanted):
+            raise SystemExit(f"Not every id was found once in the {args.dataset} questions: {wanted}")
+    user_id, corpus = find_corpus(eval_email(args.dataset))
+    unexpected = check_corpus(args.dataset, corpus, questions)
+    pipeline = Pipeline(user_id, args.top_k)
+
+    if args.predict_only:
+        run_type, judge_name = "predict-only", "none"
+    else:
+        import judges
+
+        run_type = "baseline" if len(questions) == total else "pilot"
+        judge_name = judges.JUDGE_MODEL
+    run_name = f"{run_type}-{args.dataset}"
+
+    mlflow.set_experiment(args.experiment)
+    with mlflow.start_run(run_name=run_name, tags={"run_type": run_type, "complete": "false"}) as active_run:
+        mlflow.log_params({
+            "dataset": args.dataset,
+            "dataset_questions": len(questions),
+            "dataset_fingerprint": dataset_fingerprint(questions),
+            "corpus_documents": len(corpus),
+            "corpus_chunks": sum(corpus.values()),
+            "corpus_unexpected_documents": len(unexpected),
+            "embedding_model": EMBED_MODEL,
+            "llm_model": LLM_MODEL,
+            "llm_temperature": "not set (as in the app)",
+            "answer_engine": "app.services.chat_service.build_chat_engine",
+            "judge_model": judge_name,
+            "judge_is_generator": "yes" if judge_name.endswith(LLM_MODEL) else "no",
+            "top_k": args.top_k,
+            "chunk_min_chars": CHUNK_MIN_CHARS,
+            "chunk_max_chars": CHUNK_MAX_CHARS,
+            "chunk_overlap": CHUNK_OVERLAP,
+            "chunk_percentile": CHUNK_PERCENTILE,
+        })
+
+        if args.predict_only:
+            rows = predict_only_rows(pipeline, questions)
+        else:
+            data = [{"inputs": {"question": q["question"]}, "expectations": {"expected_response": q["answer"]}}
+                    for q in questions]
+            result = mlflow.genai.evaluate(data=data, predict_fn=pipeline.predict, scorers=build_scorers(judges))
+            rows = rows_from_traces(list(result.tables["eval_results"]["trace_id"]), questions)
+
+        table = pd.DataFrame(rows)
+        failed_predictions = int((table["answer"].str.strip() == "").sum())
+        missing_scores = 0 if args.predict_only else int(table[list(METRICS)].isna().sum().sum())
+        complete = failed_predictions == 0 and missing_scores == 0
+        if not complete:
+            run_name = f"incomplete-{run_name}"
+            mlflow.set_tag("mlflow.runName", run_name)
+
+        # A new file per run, so a pilot or a rerun never overwrites earlier results
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        csv_path = EVAL_DIR / "results" / f"{run_name}_{stamp}_{active_run.info.run_id[:8]}.csv"
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        table.to_csv(csv_path, index=False, encoding="utf-8-sig")  # the BOM makes Excel read Cyrillic
+        mlflow.log_artifact(str(csv_path))
+        mlflow.log_metrics({
+            "retrieval_hit_at_k": float(table["gold_file_retrieved"].mean()),
+            "retrieval_all_gold_at_k": float(table["all_gold_files_retrieved"].mean()),
+            "failed_predictions": failed_predictions,
+            "missing_scores": missing_scores,
+        })
+
+        print(f"Run {active_run.info.run_id} ({run_name})\nCSV: {csv_path}")
+        if not complete:
+            # Raising inside the run block makes MLflow mark the run FAILED
+            raise SystemExit(
+                f"INCOMPLETE: {failed_predictions} failed predictions, {missing_scores} missing scores. "
+                "See the 'error' column in the CSV. Don't use this run's means."
+            )
+        mlflow.set_tag("complete", "true")
+        if not args.predict_only:
+            print(f"Metrics: { {k: round(float(v), 3) for k, v in result.metrics.items()} }")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dataset", default="mini_wikipedia", help="folder under evaluation/datasets/")
+    parser.add_argument("--experiment", default="rag-baseline")
+    parser.add_argument("--top-k", type=int, default=3)
+    parser.add_argument("--limit", type=int, default=None, help="only the first N questions (pilot)")
+    parser.add_argument("--ids", help="only these question ids, comma-separated (pilot)")
+    parser.add_argument("--predict-only", action="store_true", help="run the pipeline without the judge")
+    run(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()
