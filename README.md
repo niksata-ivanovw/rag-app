@@ -131,8 +131,8 @@ question-by-question CSV.
 - **Bulgarian:** questions generated with Ragas from local documents, then reviewed. The documents and
   questions aren't included in this repository.
 
-The same local model writes the answers and judges them, so treat the scores with caution. They aren't an
-independent measure of quality. See the [evaluation guide](backend/README.md#evaluation-with-mlflow).
+The answers are written by `qwen3.5:9b` and graded by a different model, `gemma4:12b` (Ollama). The grades
+come from an LLM judge, so treat the scores with caution. They aren't an independent measure of quality. See the [evaluation guide](backend/README.md#evaluation-with-mlflow).
 
 ---
 

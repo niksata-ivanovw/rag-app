@@ -331,9 +331,9 @@ A file hit doesn't mean the right passage was retrieved. This matters for long d
 MLflow also records the settings of each run (models, `top_k`, chunk settings, dataset fingerprint, corpus
 size) and saves a CSV with every question, answer, context, score and judge reason.
 
-> **Limitation:** the judge is the same local model (`qwen3.5:9b`) that writes the answers. The judge prompts
-> tell it that it is grading its own work, but this doesn't remove the bias. Scores may be too favourable,
-> so read the failed and surprising rows yourself.
+> **Limitation:** the judge (`gemma4:12b` in Ollama) is an LLM, not a human, and it can be wrong or lenient.
+> The judge prompts only mention self-grading when the judge is the answer model (`qwen3.5:9b`), so that
+> notice is off for this judge. Read the failed and surprising rows yourself.
 
 The evaluation uses `mlflow.genai.evaluate()` with custom judges built with `make_judge`.
 
@@ -467,7 +467,7 @@ can change the results. It stops if a required file hasn't been ingested.
 | Variable | Default |
 |---|---|
 | `MLFLOW_TRACKING_URI` | `http://127.0.0.1:5000` |
-| `EVAL_JUDGE_MODEL` | `openai:/qwen3.5:9b` |
+| `EVAL_JUDGE_MODEL` | `openai:/gemma4:12b` |
 | `EVAL_JUDGE_BASE_URL` | `http://localhost:11434/v1/chat/completions` (Ollama's OpenAI-compatible endpoint) |
 
 ---
