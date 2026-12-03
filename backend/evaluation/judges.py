@@ -1,11 +1,12 @@
 """
 evaluation/judges.py
 
-LLM judges for the RAG baseline. The judge is the local model served by Ollama.
+LLM judges for the RAG baseline. The judge is served over an OpenAI-compatible endpoint (Ollama by default).
 
-The judge is the same model that generates the answers, so the judges that grade an answer are told
+When the judge is the same model that generates the answers, the judges that grade an answer are told
 they are grading their own output. This lowers the risk of self-favouring grades but does not remove
-it. Each prompt also states what its metric does NOT cover, so one judge doesn't redo another's job.
+it. When the judge is a different model, that notice is left out. Each prompt also states what its
+metric does NOT cover, so one judge doesn't redo another's job.
 
 check_judges.py tests these prompts on cases with known verdicts. Run it after changing any prompt.
 """
@@ -15,12 +16,17 @@ from mlflow.genai.judges import make_judge
 
 # Ollama serves an OpenAI-compatible API, so the judge uses MLflow's "openai" provider pointed at it.
 # base_url is the full endpoint (MLflow posts to it as-is). The key is a placeholder: Ollama ignores it.
-JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai:/qwen3.5:9b")
+JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai:/gemma4:12b")
 JUDGE_BASE_URL = os.environ.get("EVAL_JUDGE_BASE_URL", "http://localhost:11434/v1/chat/completions")
 os.environ.setdefault("OPENAI_API_KEY", "ollama")
 
-# qwen3.5 thinks by default and would spend the token budget before answering; turn that off for the judge.
-# max_tokens leaves room for long reasons: one of ~1450 tokens was cut off at 1024, which lost the verdict.
+# The model that writes the answers (run_baseline.py uses the same name).
+GENERATOR_MODEL = "qwen3.5:9b"
+JUDGE_IS_GENERATOR = JUDGE_MODEL.endswith(GENERATOR_MODEL)
+
+# Thinking models (e.g. qwen3.5) think by default and would spend the token budget before answering;
+# reasoning_effort "none" turns that off. max_tokens leaves room for long reasons: one of ~1450 tokens
+# was cut off at 1024, which lost the verdict.
 JUDGE_PARAMS = {"reasoning_effort": "none", "temperature": 0, "max_tokens": 4096}
 
 GROUND_RULES = """Use only the text given to you here. Never use your own knowledge of the topic, even if you
@@ -39,7 +45,7 @@ def _judge(name: str, instructions: str, grades_own_answer: bool = True):
         model=JUDGE_MODEL,
         base_url=JUDGE_BASE_URL,
         inference_params=JUDGE_PARAMS,
-        instructions=(SELF_GRADING_NOTICE if grades_own_answer else "") + GROUND_RULES + instructions,
+        instructions=(SELF_GRADING_NOTICE if grades_own_answer and JUDGE_IS_GENERATOR else "") + GROUND_RULES + instructions,
         feedback_value_type=bool,
         generate_rationale_first=True,  # reason first, then decide, so the reason isn't made up afterwards
     )
