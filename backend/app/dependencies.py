@@ -36,5 +36,9 @@ def get_embed_model(request: Request) -> BaseEmbedding:
 def get_llm_client(request: Request) -> Ollama:
     return request.app.state.llm_client
 
+def get_reranker(request: Request):
+    """The cross-encoder reranker, or None when RERANK_ENABLED=0."""
+    return request.app.state.reranker
+
 def get_storage_service(request: Request) -> MinioStorageService:
     return request.app.state.storage_service
