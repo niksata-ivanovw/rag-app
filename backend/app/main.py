@@ -6,11 +6,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
-from llama_index.embeddings.ollama import OllamaEmbedding
-#from llama_index.embeddings.gemini import GeminiEmbedding
 from llama_index.llms.ollama import Ollama
 from starlette.middleware.cors import CORSMiddleware
 
+from app.services.embeddings import EMBED_MODEL, build_embed_model
 from app.services.storage_service import MinioStorageService
 
 sys.path.append(str(Path(__file__).resolve().parent))
@@ -31,20 +30,20 @@ async def lifespan(app: FastAPI):
     logger.info("initializing database, MinIO storage and models")
     app.state.db_pool = DatabasePool()
     app.state.storage_service = MinioStorageService()
-    app.state.embed_model = OllamaEmbedding(model_name="bge-m3", base_url="http://localhost:11434")
+    app.state.embed_model = build_embed_model()
     app.state.llm_client = Ollama(model="qwen3.5:9b", base_url="http://localhost:11434", request_timeout=120.0, thinking=False)
     # Same model without "thinking": used only to rewrite follow-up questions, which is fast this way
     app.state.condense_llm = Ollama(model="qwen3.5:9b", base_url="http://localhost:11434", request_timeout=120.0, thinking=False)
 
-    logger.info("warming up embedding model 'bge-m3' in Ollama memory...")
+    logger.info("warming up the embedding model and the LLM...")
     start_time = time.perf_counter()
     try:
-        _ = app.state.embed_model.get_text_embedding("warmup probe")
+        _ = app.state.embed_model.get_query_embedding("warmup probe")
         _ = app.state.llm_client.complete("Hi", max_tokens=1)
         duration = time.perf_counter() - start_time
-        logger.info(f"Embedding model 'bge-m3' and LLM model 'qwen3.5:9b' warmed up and ready in {duration:.2f}s.")
+        logger.info(f"Embedding model '{EMBED_MODEL}' and LLM model 'qwen3.5:9b' warmed up and ready in {duration:.2f}s.")
     except Exception as e:
-        logger.warning(f"Embedding warmup warning: {e}. Ollama may still load lazily on first query.")
+        logger.warning(f"Warmup warning: {e}. Ollama may still load the LLM lazily on first query.")
 
     logger.info("All dependencies initialized successfully! API is ready to serve requests.")
 

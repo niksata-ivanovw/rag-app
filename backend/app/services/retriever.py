@@ -1,6 +1,6 @@
 from typing import List, Optional
 
-from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.core.base.embeddings.base import BaseEmbedding
 from pgvector.psycopg2 import register_vector
 
 from app.dependencies import DatabasePool
@@ -8,7 +8,7 @@ from app.schemas.query import ChunkSource
 
 
 class VectorRetrieverService:
-    def __init__(self, db_pool: DatabasePool, embed_model: OllamaEmbedding):
+    def __init__(self, db_pool: DatabasePool, embed_model: BaseEmbedding):
         self.db_pool = db_pool
         self.embed_model = embed_model
 
@@ -24,8 +24,8 @@ class VectorRetrieverService:
         document_ids narrows it to some of those documents; None or [] searches all of them.
         Ids of documents that belong to someone else simply match nothing.
         """
-        # generate vector using bge-m3
-        query_vector = self.embed_model.get_text_embedding(query_text)
+        # get_query_embedding, not get_text_embedding: questions and passages are embedded differently
+        query_vector = self.embed_model.get_query_embedding(query_text)
         ids = list(document_ids) if document_ids else None
 
         conn = self.db_pool.get_connection()
