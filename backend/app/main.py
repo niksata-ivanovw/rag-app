@@ -1,4 +1,5 @@
 # add project root to PYTHONPATH so src modules are visible
+import os
 import sys
 import time
 import logging
@@ -10,6 +11,7 @@ from llama_index.llms.ollama import Ollama
 from starlette.middleware.cors import CORSMiddleware
 
 from app.services.embeddings import EMBED_MODEL, build_embed_model
+from app.services.reranker import RERANK_MODEL, build_reranker
 from app.services.storage_service import MinioStorageService
 
 sys.path.append(str(Path(__file__).resolve().parent))
@@ -31,6 +33,10 @@ async def lifespan(app: FastAPI):
     app.state.db_pool = DatabasePool()
     app.state.storage_service = MinioStorageService()
     app.state.embed_model = build_embed_model()
+    # RERANK_ENABLED=0 turns the reranker off (plain vector search, less memory)
+    rerank = os.environ.get("RERANK_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+    app.state.reranker = build_reranker() if rerank else None
+    logger.info("reranker: %s", RERANK_MODEL if rerank else "off")
     app.state.llm_client = Ollama(model="qwen3.5:9b", base_url="http://localhost:11434", request_timeout=120.0, thinking=False)
     # Same model without "thinking": used only to rewrite follow-up questions, which is fast this way
     app.state.condense_llm = Ollama(model="qwen3.5:9b", base_url="http://localhost:11434", request_timeout=120.0, thinking=False)
