@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from llama_index.core.chat_engine.types import StreamingAgentChatResponse
-from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.core.base.embeddings.base import BaseEmbedding
 from llama_index.llms.ollama import Ollama
 
 from app.dependencies import DatabasePool, get_db_pool, get_embed_model, get_llm_client
@@ -75,7 +75,7 @@ def handle_query(
         request: QueryRequest,
         user_id: int = Depends(get_current_user_id),
         db_pool: DatabasePool = Depends(get_db_pool),
-        embed_model: OllamaEmbedding = Depends(get_embed_model),
+        embed_model: BaseEmbedding = Depends(get_embed_model),
         llm: Ollama = Depends(get_llm_client),
         condense_llm: Ollama = Depends(get_condense_llm),
 ):
@@ -98,7 +98,7 @@ def handle_query_stream(
         http_request: Request,
         user_id: int = Depends(get_current_user_id),
         db_pool: DatabasePool = Depends(get_db_pool),
-        embed_model: OllamaEmbedding = Depends(get_embed_model),
+        embed_model: BaseEmbedding = Depends(get_embed_model),
         llm: Ollama = Depends(get_llm_client),
         condense_llm: Ollama = Depends(get_condense_llm),
 ):

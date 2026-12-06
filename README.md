@@ -29,7 +29,7 @@ flowchart LR
     UI["React web app"] -->|HTTP + JWT| API["FastAPI backend"]
     API -->|original files| MinIO[("MinIO")]
     API -->|users, chunks, vectors, chat| DB[("PostgreSQL + pgvector")]
-    API -->|embeddings and answers| Ollama["Ollama<br/>bge-m3 · qwen3.5:9b"]
+    API -->|answers| Ollama["Ollama<br/>qwen3.5:9b"]
 ```
 
 **When you upload a document**, the backend checks it, extracts its text, splits it into passages at headings
@@ -44,7 +44,7 @@ passages among your documents, and streams an answer based on them.
 | Backend | FastAPI, LlamaIndex |
 | Search and data | PostgreSQL with pgvector |
 | File storage | MinIO |
-| Models | Ollama: `bge-m3` (embeddings), `qwen3.5:9b` (answers) |
+| Models | `intfloat/multilingual-e5-large` from Hugging Face (embeddings), `qwen3.5:9b` in Ollama (answers) |
 | Evaluation | MLflow, Ragas (to generate the Bulgarian questions) |
 
 ---
@@ -56,12 +56,10 @@ You need Python (developed with 3.15.2), Node.js (`^20.19.0` or `>=22.12.0`), Do
 ### 1. Models and services
 
 ```bash
-ollama pull bge-m3
-```
-
-```bash
 ollama pull qwen3.5:9b
 ```
+
+The embedding model (about 2.2 GB) is downloaded from Hugging Face the first time it is used.
 
 Create the PostgreSQL and MinIO containers using the
 [commands in the backend guide](backend/README.md#prerequisites). MinIO needs a license file.

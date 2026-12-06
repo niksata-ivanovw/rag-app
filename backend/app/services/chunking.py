@@ -15,7 +15,7 @@ Pipeline
        -> merge tiny / split huge chunks -> Chunk(content, embed_text, metadata)
 
 Command line (compare settings quickly, no database needed):
-    python chunking.py ../documents            # uses Ollama bge-m3
+    python chunking.py ../documents            # uses the app's embedding model
     python chunking.py ../documents --stub     # offline smoke test, NOT real quality
 """
 from __future__ import annotations
@@ -271,12 +271,14 @@ def chunk_blocks(
 # --------------------------------------------------------------------------- #
 # 5. Measure instead of guessing                                               #
 # --------------------------------------------------------------------------- #
-def evaluate(chunks: list[Chunk], embed_fn: EmbedFn, cases: list[tuple[str, list[str]]], k: int = 3) -> float:
+def evaluate(chunks: list[Chunk], embed_fn: EmbedFn, cases: list[tuple[str, list[str]]], k: int = 3,
+             query_fn: Callable[[str], list[float]] | None = None) -> float:
     """cases = [(question, [substrings that must appear in the top-k chunks]), ...]"""
     vecs = _norm(embed_fn([c.embed_text for c in chunks]))
     hits = 0
     for q, needles in cases:
-        top = np.argsort(-(vecs @ _norm(embed_fn([q]))[0]))[:k]
+        q_vec = query_fn(q) if query_fn else embed_fn([q])[0]
+        top = np.argsort(-(vecs @ _norm(q_vec)))[:k]
         text = " ".join(chunks[i].content for i in top).lower()
         missing = [n for n in needles if n.lower() not in text]
         hits += not missing
@@ -295,7 +297,7 @@ DEMO_CASES = [
 
 
 def _stub_embed(texts: list[str]) -> list[list[float]]:
-    """Hashed character-trigram vectors. Lets the pipeline run offline; NOT a quality proxy for bge-m3."""
+    """Hashed character-trigram vectors. Lets the pipeline run offline; NOT a quality proxy for the real model."""
     out = []
     for t in texts:
         v = np.zeros(256)
@@ -310,11 +312,12 @@ if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     folder = args[0] if args else "../documents"
     if "--stub" in sys.argv:
-        embed = _stub_embed
+        embed, embed_query = _stub_embed, None
     else:
-        from llama_index.embeddings.ollama import OllamaEmbedding
+        from embeddings import build_embed_model
 
-        embed = OllamaEmbedding(model_name="bge-m3", base_url="http://localhost:11434").get_text_embedding_batch
+        model = build_embed_model()
+        embed, embed_query = model.get_text_embedding_batch, model.get_query_embedding
 
     from parsers import read_blocks, SUPPORTED  # only the demo CLI needs the parsers
 
@@ -328,4 +331,4 @@ if __name__ == "__main__":
                 print(f"  [{c.index:2}] {len(c.content):5} ch | {c.section[:40]:40} | {c.content[:60]!r}")
             all_chunks += cs
     print("\nRetrieval check over all documents:")
-    evaluate(all_chunks, embed, DEMO_CASES)
+    evaluate(all_chunks, embed, DEMO_CASES, query_fn=embed_query)

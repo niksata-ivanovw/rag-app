@@ -7,7 +7,7 @@ from typing import List, Tuple
 
 import psycopg2.errors
 import psycopg2.extras
-from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.core.base.embeddings.base import BaseEmbedding
 from pgvector.psycopg2 import register_vector
 
 from app.dependencies import DatabasePool
@@ -36,7 +36,7 @@ def storage_key_for(user_id: int, filename: str) -> str:
 
 
 class IngestionService:
-    def __init__(self, db_pool: DatabasePool, embed_model: OllamaEmbedding):
+    def __init__(self, db_pool: DatabasePool, embed_model: BaseEmbedding):
         self.db_pool = db_pool
         self.embed_model = embed_model
 
@@ -61,6 +61,45 @@ class IngestionService:
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
+
+    @staticmethod
+    def _insert_chunks(cur, document_id: int, chunks: list, vectors: List[list]) -> None:
+        if not chunks:
+            return
+        rows = [
+            (document_id, c.content, psycopg2.extras.Json({**c.metadata, "document_id": document_id}), vec)
+            for c, vec in zip(chunks, vectors)
+        ]
+        psycopg2.extras.execute_values(
+            cur,
+            "INSERT INTO document_chunks (document_id, content, metadata, embedding) VALUES %s",
+            rows,
+        )
+
+    def reindex(self, document_id: int, filename: str, file_bytes: bytes, old_count: int, dry_run: bool = False) -> int:
+        """
+        Replaces a stored document's chunks with new ones made from its file; returns how many.
+        All or nothing: on any error the old chunks stay.
+        """
+        chunks, vectors = self._parse_and_embed(filename, file_bytes)
+        if old_count and not chunks:
+            raise ValueError(f"no text found, but the document has {old_count} chunks; keeping them")
+        if dry_run:
+            return len(chunks)
+
+        conn = self.db_pool.get_connection()
+        try:
+            register_vector(conn)
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
+                self._insert_chunks(cur, document_id, chunks, vectors)
+            conn.commit()
+            return len(chunks)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self.db_pool.release_connection(conn)
 
     def ingest(
         self,
@@ -96,16 +135,7 @@ class IngestionService:
                     raise DuplicateDocumentError(filename) from e
                 document_id = cur.fetchone()[0]
 
-                if chunks:
-                    rows = [
-                        (document_id, c.content, psycopg2.extras.Json({**c.metadata, "document_id": document_id}), vec)
-                        for c, vec in zip(chunks, vectors)
-                    ]
-                    psycopg2.extras.execute_values(
-                        cur,
-                        "INSERT INTO document_chunks (document_id, content, metadata, embedding) VALUES %s",
-                        rows,
-                    )
+                self._insert_chunks(cur, document_id, chunks, vectors)
 
             # The file goes to MinIO while the rows are still uncommitted, so a MinIO failure
             # rolls back the rows, and a commit failure removes the file below.

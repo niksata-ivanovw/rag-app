@@ -20,9 +20,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from llama_index.embeddings.ollama import OllamaEmbedding
 from app.dependencies import DatabasePool
 from app.services import document_repository
+from app.services.embeddings import build_embed_model
 from app.services.file_validation import validate_document
 from app.services.ingestion_service import DuplicateDocumentError, IngestionService
 from app.services.storage_service import MinioStorageService
@@ -64,7 +64,7 @@ def batch_ingest(docs_dir: Path, owner_email: str):
     # Initialize shared resources
     print("Initializing database connection pool and embedding model...")
     db_pool = DatabasePool()
-    embed_model = OllamaEmbedding(model_name="bge-m3", base_url="http://localhost:11434")
+    embed_model = build_embed_model()
     storage = MinioStorageService()
 
     user_id = find_user_id(db_pool, owner_email)

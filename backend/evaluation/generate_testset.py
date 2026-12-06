@@ -42,7 +42,6 @@ from llama_index.core import Document
 from app.services.parsers import SUPPORTED, read_blocks
 
 LLM_MODEL = "qwen3.5:9b"
-EMBED_MODEL = "bge-m3"
 OLLAMA_URL = "http://localhost:11434"
 # Must hold a whole document plus the prompt (the longest document here is about 16 000 characters)
 CONTEXT_WINDOW = 16384
@@ -104,7 +103,7 @@ def source_files(contexts: list[str], sources: dict[str, str]) -> list[str]:
 def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "", tag: str = ""):
     import httpx
     from ollama import AsyncClient
-    from llama_index.embeddings.ollama import OllamaEmbedding
+    from app.services.embeddings import build_embed_model
     from langchain_core.documents import Document as LangchainDocument
     from llama_index.llms.ollama import Ollama
     from ragas.dataset_schema import SingleTurnSample
@@ -158,7 +157,7 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
         additional_kwargs={"seed": SEED, "num_predict": MAX_REPLY_TOKENS},
         async_client=AsyncClient(host=OLLAMA_URL, timeout=600.0, **no_reuse),
     )
-    embeddings = OllamaEmbedding(model_name=EMBED_MODEL, base_url=OLLAMA_URL, client_kwargs=no_reuse)
+    embeddings = build_embed_model()
     generator = TestsetGenerator.from_llama_index(llm, embeddings, llm_context=LLM_CONTEXT)
 
     # One request at a time: a single local Ollama can't serve Ragas's default of 16 in parallel
