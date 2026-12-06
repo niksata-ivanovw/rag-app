@@ -18,6 +18,20 @@ from app.services.storage_service import MinioStorageService
 logger = logging.getLogger("rag.ingestion")
 
 
+# Chunking settings for every upload and re-ingest. evaluation/run_baseline.py logs these with each run.
+# overlap_ratio: each chunk repeats at most this share of the previous chunk of the same section (whole
+# sentences where they fit), so a fact split across a chunk border is still found in one piece.
+# title_header: each chunk starts with "document title > section", so the LLM (and a reranker) can tell
+# which document and part a passage comes from.
+CHUNK_SETTINGS = {
+    "percentile": 90,
+    "min_chars": 300,
+    "max_chars": 1200,
+    "overlap_ratio": 0.15,
+    "title_header": True,
+}
+
+
 class DuplicateDocumentError(Exception):
     """The user already has a document with this file name."""
 
@@ -52,9 +66,7 @@ class IngestionService:
                 blocks,
                 self.embed_model.get_text_embedding_batch,
                 file_name=filename,
-                percentile=90,
-                min_chars=300,
-                max_chars=1200,
+                **CHUNK_SETTINGS,
             )
             vectors = self.embed_model.get_text_embedding_batch([c.embed_text for c in chunks]) if chunks else []
             return chunks, vectors
