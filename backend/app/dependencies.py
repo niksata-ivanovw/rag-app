@@ -1,6 +1,6 @@
 import psycopg2.pool
 from fastapi import Request
-from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.core.base.embeddings.base import BaseEmbedding
 from llama_index.llms.ollama import Ollama
 
 from app.services.storage_service import MinioStorageService
@@ -30,11 +30,15 @@ class DatabasePool:
 def get_db_pool(request: Request) -> DatabasePool:
     return request.app.state.db_pool
 
-def get_embed_model(request: Request) -> OllamaEmbedding:
+def get_embed_model(request: Request) -> BaseEmbedding:
     return request.app.state.embed_model
 
 def get_llm_client(request: Request) -> Ollama:
     return request.app.state.llm_client
+
+def get_reranker(request: Request):
+    """The cross-encoder reranker, or None when RERANK_ENABLED=0."""
+    return request.app.state.reranker
 
 def get_storage_service(request: Request) -> MinioStorageService:
     return request.app.state.storage_service

@@ -12,10 +12,13 @@ Pipeline
        -> sections (split on headings = hard boundaries)
        -> units (sentences, list items, table rows)
        -> windowed embeddings -> semantic breakpoints (only inside long sections)
-       -> merge tiny / split huge chunks -> Chunk(content, embed_text, metadata)
+       -> merge tiny / split huge chunks
+       -> overlap: each chunk starts with the end of the previous chunk of the same section
+       -> header: "document title > section" as the first line of every chunk
+       -> Chunk(content, embed_text, metadata)
 
 Command line (compare settings quickly, no database needed):
-    python chunking.py ../documents            # uses Ollama bge-m3
+    python chunking.py ../documents            # uses the app's embedding model
     python chunking.py ../documents --stub     # offline smoke test, NOT real quality
 """
 from __future__ import annotations
@@ -112,6 +115,27 @@ def split_sentences(text: str) -> list[str]:
 # --------------------------------------------------------------------------- #
 # 4. Chunking                                                                  #
 # --------------------------------------------------------------------------- #
+def overlap_tail(units: list[Unit], budget: int) -> str:
+    """
+    The end of a chunk, at most `budget` characters, to repeat at the start of the next one.
+    Whole sentences when they fit; otherwise the end of the last sentence, cut at a word boundary.
+    """
+    if budget <= 0 or not units:
+        return ""
+    taken, size = [], 0
+    for u in reversed(units):
+        if size + len(u.text) + bool(taken) > budget:
+            break
+        taken.insert(0, u.text)
+        size += len(u.text) + 1
+    if taken:
+        return " ".join(taken)
+    last = units[-1].text
+    cut = last[len(last) - budget:]
+    cut = cut.split(" ", 1)[1] if " " in cut else cut  # don't start in the middle of a word
+    return f"…{cut}" if cut else ""
+
+
 @dataclass
 class Unit:
     text: str
@@ -131,6 +155,12 @@ class Chunk:
 class _Section:
     label: str
     units: list[Unit] = field(default_factory=list)
+
+
+def document_title(blocks: list[Block], file_name: str) -> str:
+    """A paragraph styled as the title; else the first paragraph long enough to be one; else the file name."""
+    styled = next((t for k, t, style in blocks[:3] if k == "para" and style.lower().startswith(("title", "заглавие"))), "")
+    return (styled or next((t for k, t, _ in blocks if k == "para" and len(t) >= 15), file_name))[:100]
 
 
 def build_sections(blocks: list[Block]) -> list[_Section]:
@@ -217,8 +247,10 @@ def chunk_blocks(
     min_chars: int = 300,
     max_chars: int = 1200,
     abs_floor: float | None = None,  # optional: never cut if cosine distance is below this
+    overlap_ratio: float = 0.0,  # repeat this share of the previous chunk (same section) at the start
+    title_header: bool = False,  # first line of the content = "title > section", so the LLM sees it too
 ) -> list[Chunk]:
-    title = title or next((t[:100] for k, t, _ in blocks if k == "para" and len(t) >= 15), file_name)
+    title = title or document_title(blocks, file_name)
     sections = build_sections(blocks)
     if len(sections) > 1 and not sections[0].label and sum(len(u.text) for u in sections[0].units) < min_chars:
         sections[1].units = sections[0].units + sections[1].units  # title-only chunks are noise
@@ -251,19 +283,32 @@ def chunk_blocks(
     for si, s in enumerate(sections):
         lens = [len(u.text) for u in s.units]
         groups = _segment(dists[si], lens, thr, min_chars, max_chars) if si in dists else [[0, len(s.units)]]
+        previous = None
         for a, b in groups:
             parts = [s.units[a].text]
             for prev, u in zip(s.units[a:b - 1], s.units[a + 1:b]):
                 parts.append(("\n" if u.block != prev.block else " ") + u.text)
-            content = "".join(parts)
+            body = "".join(parts)
+            overlap = ""
+            if overlap_ratio and previous is not None:
+                pa, pb = previous
+                overlap = overlap_tail(s.units[pa:pb], int(overlap_ratio * sum(len(u.text) for u in s.units[pa:pb])))
+            previous = (a, b)
+            text = f"{overlap}\n{body}" if overlap else body
             ctx = " > ".join(x for x in (title, s.label) if x)
+            if title_header and ctx:
+                content = f"{ctx}\n{text}"
+                embed_text = content  # the header is already in it
+            else:
+                content = text
+                embed_text = f"{ctx}\n{content}" if ctx else content
             chunks.append(Chunk(
                 content=content,
-                embed_text=f"{ctx}\n{content}" if ctx else content,
+                embed_text=embed_text,
                 section=s.label,
                 index=len(chunks),
-                metadata={"file_name": file_name, "section": s.label, "chunk_index": len(chunks),
-                          "char_len": len(content), "unit_range": [a, b]},
+                metadata={"file_name": file_name, "title": title, "section": s.label, "chunk_index": len(chunks),
+                          "char_len": len(content), "overlap_chars": len(overlap), "unit_range": [a, b]},
             ))
     return chunks
 
@@ -271,12 +316,14 @@ def chunk_blocks(
 # --------------------------------------------------------------------------- #
 # 5. Measure instead of guessing                                               #
 # --------------------------------------------------------------------------- #
-def evaluate(chunks: list[Chunk], embed_fn: EmbedFn, cases: list[tuple[str, list[str]]], k: int = 3) -> float:
+def evaluate(chunks: list[Chunk], embed_fn: EmbedFn, cases: list[tuple[str, list[str]]], k: int = 3,
+             query_fn: Callable[[str], list[float]] | None = None) -> float:
     """cases = [(question, [substrings that must appear in the top-k chunks]), ...]"""
     vecs = _norm(embed_fn([c.embed_text for c in chunks]))
     hits = 0
     for q, needles in cases:
-        top = np.argsort(-(vecs @ _norm(embed_fn([q]))[0]))[:k]
+        q_vec = query_fn(q) if query_fn else embed_fn([q])[0]
+        top = np.argsort(-(vecs @ _norm(q_vec)))[:k]
         text = " ".join(chunks[i].content for i in top).lower()
         missing = [n for n in needles if n.lower() not in text]
         hits += not missing
@@ -295,7 +342,7 @@ DEMO_CASES = [
 
 
 def _stub_embed(texts: list[str]) -> list[list[float]]:
-    """Hashed character-trigram vectors. Lets the pipeline run offline; NOT a quality proxy for bge-m3."""
+    """Hashed character-trigram vectors. Lets the pipeline run offline; NOT a quality proxy for the real model."""
     out = []
     for t in texts:
         v = np.zeros(256)
@@ -310,11 +357,12 @@ if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     folder = args[0] if args else "../documents"
     if "--stub" in sys.argv:
-        embed = _stub_embed
+        embed, embed_query = _stub_embed, None
     else:
-        from llama_index.embeddings.ollama import OllamaEmbedding
+        from embeddings import build_embed_model
 
-        embed = OllamaEmbedding(model_name="bge-m3", base_url="http://localhost:11434").get_text_embedding_batch
+        model = build_embed_model()
+        embed, embed_query = model.get_text_embedding_batch, model.get_query_embedding
 
     from parsers import read_blocks, SUPPORTED  # only the demo CLI needs the parsers
 
@@ -328,4 +376,4 @@ if __name__ == "__main__":
                 print(f"  [{c.index:2}] {len(c.content):5} ch | {c.section[:40]:40} | {c.content[:60]!r}")
             all_chunks += cs
     print("\nRetrieval check over all documents:")
-    evaluate(all_chunks, embed, DEMO_CASES)
+    evaluate(all_chunks, embed, DEMO_CASES, query_fn=embed_query)

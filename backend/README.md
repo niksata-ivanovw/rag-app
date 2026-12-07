@@ -2,7 +2,8 @@
 
 A FastAPI backend for asking questions about your own `.docx` and `.pdf` documents. It uses
 **PostgreSQL + pgvector** for search, **MinIO** for the original files, **LlamaIndex** for the chat engine,
-and local **Ollama** models: `bge-m3` for embeddings and `qwen3.5:9b` for answers.
+and local models: `intfloat/multilingual-e5-large` for embeddings (runs inside the Python process) and
+`qwen3.5:9b` in **Ollama** for answers.
 
 The web interface is in [`../frontend`](../frontend/README.md).
 
@@ -39,6 +40,7 @@ backend/
 │       ├── parsers/             # DOCX and PDF parsers
 │       ├── chunking.py          # Heading-based and semantic chunking
 │       ├── ingestion_service.py # Parse -> chunk -> embed -> store
+│       ├── embeddings.py        # The embedding model, shared by the API, scripts and evaluation
 │       ├── file_validation.py   # Checks that an upload really is a readable PDF or DOCX
 │       ├── document_repository.py
 │       ├── retriever.py         # pgvector search
@@ -51,6 +53,7 @@ backend/
 ├── scripts/
 │   ├── migrate.py               # Applies the migrations
 │   ├── batch_ingest.py          # Ingests a folder of documents for one user
+│   ├── reingest.py              # Rebuilds chunks and vectors from the stored files
 │   └── build_mini_wikipedia_subset.py  # Builds the English evaluation data
 └── requirements.txt
 ```
@@ -63,12 +66,15 @@ All commands below are run from the `backend/` folder.
 
 - **Python.** Developed with Python 3.15.2.
 - **Docker**, for PostgreSQL and MinIO.
-- **[Ollama](https://ollama.com/)**, running on `localhost:11434` with both models:
+- **[Ollama](https://ollama.com/)**, running on `localhost:11434` with the answer model:
 
   ```bash
-  ollama pull bge-m3
   ollama pull qwen3.5:9b
   ```
+
+- **Embedding model.** [`intfloat/multilingual-e5-large`](https://huggingface.co/intfloat/multilingual-e5-large)
+  is downloaded from Hugging Face the first time it is used (about 2.2 GB, kept in LlamaIndex's cache
+  folder). It needs no Ollama. It reads at most 512 tokens of each passage and ignores the rest.
 
 ### PostgreSQL with pgvector (port 5433)
 
@@ -175,8 +181,8 @@ The API reads these from the environment. It doesn't load a `.env` file.
 uvicorn app.main:app --reload --port 8000
 ```
 
-At startup the API tries to load both models into Ollama, so the first request doesn't have to wait for them.
-If that fails, it logs a warning and starts anyway.
+At startup the API loads the embedding model, and stops if it can't. It then warms up both models, so the
+first request doesn't have to wait for them. If the warmup fails, it logs a warning and starts anyway.
 
 - Swagger UI: <http://localhost:8000/docs>
 - ReDoc: <http://localhost:8000/redoc>
@@ -299,6 +305,23 @@ python scripts/batch_ingest.py --email owner@example.com --dir path/to/folder
 The account must already exist. The script reads the `.docx` and `.pdf` files directly inside the folder
 (default: `documents/`) and skips names that account already has, so you can safely run it again.
 
+## Re-ingest after changing the embedding model
+
+Vectors from different models can't be compared. Both models can have 1024 dimensions, so mixing them gives
+no error, only wrong results. After changing the embedding model or the chunker, stop the API, back up the
+database and rebuild every document's chunks from its stored file:
+
+```bash
+python scripts/reingest.py --dry-run
+```
+
+```bash
+python scripts/reingest.py
+```
+
+The database is shared by all Git branches. If you switch back to code that uses another model, re-ingest
+again or restore the database backup.
+
 ---
 
 ## Evaluation with MLflow
@@ -315,7 +338,9 @@ doesn't include them. Back up anything you can't recreate, especially the review
 
 ### What is measured
 
-Every question goes through the same chat engine as the API, with an empty history.
+Every question goes through the same chat engine as the API, with an empty history. A run first answers all
+questions, then unloads the answer and embedding models, and only then loads the judge. This keeps the two
+large Ollama models out of memory at the same time.
 
 | Metric | Meaning |
 |---|---|

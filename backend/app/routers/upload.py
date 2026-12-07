@@ -1,5 +1,5 @@
 from fastapi import APIRouter, UploadFile, Depends, File, HTTPException, status
-from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.core.base.embeddings.base import BaseEmbedding
 
 from app.dependencies import DatabasePool, get_db_pool, get_embed_model, get_storage_service
 from app.security import get_current_user_id
@@ -32,7 +32,7 @@ async def handle_upload(
         file: UploadFile = File(...),
         user_id: int = Depends(get_current_user_id),
         db_pool: DatabasePool = Depends(get_db_pool),
-        embed_model: OllamaEmbedding = Depends(get_embed_model),
+        embed_model: BaseEmbedding = Depends(get_embed_model),
         storage_service: MinioStorageService = Depends(get_storage_service),
 ):
     filename = (file.filename or "").strip()

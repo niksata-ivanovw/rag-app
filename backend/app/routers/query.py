@@ -7,10 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from llama_index.core.chat_engine.types import StreamingAgentChatResponse
-from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.core.base.embeddings.base import BaseEmbedding
 from llama_index.llms.ollama import Ollama
 
-from app.dependencies import DatabasePool, get_db_pool, get_embed_model, get_llm_client
+from app.dependencies import DatabasePool, get_db_pool, get_embed_model, get_llm_client, get_reranker
 from app.schemas.query import ChatHistoryMessage, ChatHistoryResponse, QueryRequest, QueryResponse
 from app.security import get_current_user_id
 from app.services import chat_history
@@ -41,12 +41,14 @@ def _start_turn(request: QueryRequest, user_id: int, db_pool: DatabasePool) -> c
         )
 
 
-def _make_engine(request: QueryRequest, user_id: int, turn: chat_history.Turn, db_pool, embed_model, llm, condense_llm):
+def _make_engine(request: QueryRequest, user_id: int, turn: chat_history.Turn, db_pool, embed_model, llm, condense_llm,
+                 reranker=None):
     retriever = PgVectorRetriever(
         VectorRetrieverService(db_pool, embed_model),
         user_id=user_id,
         top_k=request.top_k,
         document_ids=request.document_ids,
+        reranker=reranker,
     )
     return build_chat_engine(
         retriever,
@@ -75,14 +77,15 @@ def handle_query(
         request: QueryRequest,
         user_id: int = Depends(get_current_user_id),
         db_pool: DatabasePool = Depends(get_db_pool),
-        embed_model: OllamaEmbedding = Depends(get_embed_model),
+        embed_model: BaseEmbedding = Depends(get_embed_model),
+        reranker=Depends(get_reranker),
         llm: Ollama = Depends(get_llm_client),
         condense_llm: Ollama = Depends(get_condense_llm),
 ):
     """Non-streaming variant: returns the whole answer at once."""
     turn = _start_turn(request, user_id, db_pool)
     try:
-        engine = _make_engine(request, user_id, turn, db_pool, embed_model, llm, condense_llm)
+        engine = _make_engine(request, user_id, turn, db_pool, embed_model, llm, condense_llm, reranker)
         response = engine.chat(request.question)
         sources = [node_to_source(n) for n in response.source_nodes]
     except Exception as e:
@@ -98,7 +101,8 @@ def handle_query_stream(
         http_request: Request,
         user_id: int = Depends(get_current_user_id),
         db_pool: DatabasePool = Depends(get_db_pool),
-        embed_model: OllamaEmbedding = Depends(get_embed_model),
+        embed_model: BaseEmbedding = Depends(get_embed_model),
+        reranker=Depends(get_reranker),
         llm: Ollama = Depends(get_llm_client),
         condense_llm: Ollama = Depends(get_condense_llm),
 ):
@@ -116,7 +120,7 @@ def handle_query_stream(
 
     # Retrieval and prompt setup run here, so failures still return a proper HTTP error.
     try:
-        engine = _make_engine(request, user_id, turn, db_pool, embed_model, llm, condense_llm)
+        engine = _make_engine(request, user_id, turn, db_pool, embed_model, llm, condense_llm, reranker)
         response: StreamingAgentChatResponse = engine.stream_chat(request.question)
     except Exception as e:
         _finish(db_pool, turn, "", "error", error=str(e))

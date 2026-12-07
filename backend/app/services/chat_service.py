@@ -11,6 +11,7 @@ from llama_index.core.memory import ChatMemoryBuffer
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 
 from app.schemas.query import ChunkSource
+from app.services.reranker import RERANK_CANDIDATES, Reranker
 from app.services.retriever import VectorRetrieverService
 
 SYSTEM_PROMPT = (
@@ -63,7 +64,11 @@ def filter_history_by_scope(history: List[ChatMessage], scope: Optional[List[int
 
 
 class PgVectorRetriever(BaseRetriever):
-    """Adapts VectorRetrieverService (pgvector search) to the LlamaIndex retriever interface."""
+    """
+    Adapts VectorRetrieverService (pgvector search) to the LlamaIndex retriever interface.
+    With a reranker, the search fetches `candidates` chunks and the reranker keeps the best `top_k`;
+    without one, the search returns `top_k` chunks directly.
+    """
 
     def __init__(
         self,
@@ -71,20 +76,26 @@ class PgVectorRetriever(BaseRetriever):
         user_id: int,
         top_k: int = 3,
         document_ids: Optional[List[int]] = None,
+        reranker: Optional[Reranker] = None,
+        candidates: int = RERANK_CANDIDATES,
     ):
         super().__init__()
         self._service = service
         self._user_id = user_id
         self._top_k = top_k
         self._document_ids = document_ids
+        self._reranker = reranker
+        self._candidates = max(candidates, top_k)
 
     def _retrieve(self, query_bundle: QueryBundle) -> List[NodeWithScore]:
         sources = self._service.search(
             query_bundle.query_str,
             user_id=self._user_id,
-            top_k=self._top_k,
+            top_k=self._candidates if self._reranker else self._top_k,
             document_ids=self._document_ids,
         )
+        if self._reranker:
+            sources = self._reranker.rerank(query_bundle.query_str, sources, self._top_k)
         return [
             NodeWithScore(node=TextNode(text=s.content, metadata=s.metadata), score=s.similarity_score)
             for s in sources

@@ -40,6 +40,14 @@ class MinioStorageService:
         )
         return filename
 
+    def download_file(self, filename: str) -> bytes:
+        response = self.client.get_object(self.bucket_name, filename)
+        try:
+            return response.read()
+        finally:
+            response.close()
+            response.release_conn()
+
     def list_files(self):
         return list(self.client.list_objects(self.bucket_name))
 

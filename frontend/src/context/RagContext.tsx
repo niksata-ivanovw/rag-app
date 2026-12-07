@@ -297,7 +297,7 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await api.queryStream(
         {
           question,
-          top_k: 3,
+          top_k: 4,
           document_ids: documentIds.length > 0 ? documentIds : undefined,
           regenerate: regenerate || undefined,
         },

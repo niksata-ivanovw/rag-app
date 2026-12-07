@@ -14,7 +14,7 @@ class ChunkSource(BaseModel):
 
 class QueryRequest(BaseModel):
     question: str = Field(..., min_length=2, example="Колко точки получава човекът на позиция 4?")
-    top_k: int = Field(default=3, ge=1, le=10, description="Брой Резултати от търсенето")
+    top_k: int = Field(default=4, ge=1, le=10, description="Брой откъси, които получава моделът (след преподреждането)")
     document_ids: Optional[List[int]] = Field(
         default=None,
         max_length=200,
