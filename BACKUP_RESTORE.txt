@@ -1,0 +1,81 @@
+RAG APP: BACKUP AND RESTORE COMMANDS
+====================================
+
+Run everything from the project root unless a step says otherwise:
+    /Users/nikola/Desktop/rag-app
+
+The backup folder is ~/rag-app-backup. It holds passwords and documents: keep it private.
+
+
+PART 1: MAKE THE BACKUP (run once, before changing anything)
+-----------------------------------------------------------
+
+1. Stop the API and MLflow so nothing writes during the copy.
+   (Stop whatever you started them with: Ctrl+C in their terminals.)
+
+2. Commit the current changes and tag the commit.
+
+    git add README.md backend/README.md backend/evaluation/judges.py
+    git commit -m "Use gemma4:12b as the eval judge" -m "Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>"
+    git tag before-e5
+
+3. Create the backup folder.
+
+    mkdir -p ~/rag-app-backup
+
+4. Dump the database (users, documents, chunks, vectors, chat history).
+
+    docker exec pgvector-rag pg_dump -U postgres -d rag_database -Fc > ~/rag-app-backup/rag_database.dump
+
+5. Copy the uploaded files from MinIO. MinIO is stopped only for the copy.
+
+    docker stop rag-minio && cp -R ~/minio/data ~/rag-app-backup/minio-data && docker start rag-minio
+
+6. Archive the local files that git ignores (eval documents, datasets, results,
+   MLflow data, eval passwords).
+
+    tar -czf ~/rag-app-backup/local-files.tar.gz backend/eval_documents backend/evaluation/.env backend/evaluation/datasets backend/evaluation/results backend/evaluation/mlflow.db backend/mlflow.db backend/mlartifacts
+
+
+PART 2: RESTORE THE BACKUP (run only when you want to go back)
+--------------------------------------------------------------
+
+This overwrites the current database, uploaded files and local files.
+
+1. Stop the API and MLflow (Ctrl+C in their terminals).
+
+2. Switch the code to the backup point. This creates a new branch, so your
+   current work stays where it is.
+
+    git switch -c restore-bge-m3 before-e5
+
+3. Stop MinIO, replace its data with the backup copy, and start it again.
+
+    docker stop rag-minio && rm -rf ~/minio/data && cp -R ~/rag-app-backup/minio-data ~/minio/data && docker start rag-minio
+
+4. Restore the ignored local files.
+
+    tar -xzf ~/rag-app-backup/local-files.tar.gz -C ~/Desktop/rag-app
+
+5. Restore the database. --clean drops the current tables before loading the dump.
+
+    docker exec -i pgvector-rag pg_restore -U postgres -d rag_database --clean --if-exists < ~/rag-app-backup/rag_database.dump
+
+6. Start the API and MLflow again with their usual commands.
+
+
+CHECKS
+------
+
+Which commit a tag points to:
+
+    git log -1 --oneline before-e5
+
+Database size and row counts after a restore (expect 83 documents and 222 chunks
+for the state backed up on 2026-12-01):
+
+    docker exec pgvector-rag psql -U postgres -d rag_database -Atc "select (select count(*) from documents), (select count(*) from document_chunks)"
+
+Files in the backup folder:
+
+    ls -lh ~/rag-app-backup
