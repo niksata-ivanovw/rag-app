@@ -33,10 +33,12 @@ flowchart LR
 ```
 
 **When you upload a document**, the backend checks it, extracts its text, splits it into passages at headings
-and topic changes, creates an embedding for each passage, and stores the passages and the original file.
+and topic changes, creates an embedding for each passage, and stores the passages and the original file. Each
+passage starts with its document title and section, and repeats a little of the passage before it.
 
-**When you ask a question**, it turns a follow-up into a standalone question if needed, finds the most similar
-passages among your documents, and streams an answer based on them.
+**When you ask a question**, it turns a follow-up into a standalone question if needed, finds the 8 most similar
+passages among your documents, lets a reranker pick the 4 that best answer the question, and streams an answer
+based on them.
 
 | Layer | Technology |
 |---|---|
@@ -44,7 +46,7 @@ passages among your documents, and streams an answer based on them.
 | Backend | FastAPI, LlamaIndex |
 | Search and data | PostgreSQL with pgvector |
 | File storage | MinIO |
-| Models | `intfloat/multilingual-e5-large` from Hugging Face (embeddings), `qwen3.5:9b` in Ollama (answers) |
+| Models | `intfloat/multilingual-e5-large` (embeddings) and `BAAI/bge-reranker-v2-m3` (reranking) from Hugging Face, `qwen3.5:9b` in Ollama (answers) |
 | Evaluation | MLflow, Ragas (to generate the Bulgarian questions) |
 
 ---
@@ -59,7 +61,8 @@ You need Python (developed with 3.15.2), Node.js (`^20.19.0` or `>=22.12.0`), Do
 ollama pull qwen3.5:9b
 ```
 
-The embedding model (about 2.2 GB) is downloaded from Hugging Face the first time it is used.
+The embedding model and the reranker (about 2.2 GB each) are downloaded from Hugging Face the first time
+they are used.
 
 Create the PostgreSQL and MinIO containers using the
 [commands in the backend guide](backend/README.md#prerequisites). MinIO needs a license file.
@@ -126,8 +129,20 @@ question-by-question CSV.
 
 - **English:** a reviewed subset of
   [`rag-datasets/rag-mini-wikipedia`](https://huggingface.co/datasets/rag-datasets/rag-mini-wikipedia).
-- **Bulgarian:** questions generated with Ragas from local documents, then reviewed. The documents and
-  questions aren't included in this repository.
+- **Bulgarian:** 92 questions generated with Ragas, then reviewed, over 25 documents: literature essays plus
+  Bulgarian Wikipedia articles, 10 of which are distractors about similar authors. The documents and questions
+  aren't included in this repository.
+
+Latest results (December 2026, one run each, judged by `gemma4:12b`):
+
+| Bulgarian, 92 questions | Correctness | Faithfulness | Context precision |
+|---|---|---|---|
+| Before: no overlap, top 3 by vector search | 0.61 | 0.88 | 0.60 |
+| Overlap and title headers in chunks | 0.88 | 0.88 | 0.84 |
+| Plus reranker, best 4 of 8 | 0.96 | 0.95 | 0.94 |
+
+The English set was already near the maximum (correctness 0.98 to 1.00) and barely changed. With 92 questions,
+differences under about 5 points are within the noise.
 
 The answers are written by `qwen3.5:9b` and graded by a different model, `gemma4:12b` (Ollama). The grades
 come from an LLM judge, so treat the scores with caution. They aren't an independent measure of quality. See the [evaluation guide](backend/README.md#evaluation-with-mlflow).
