@@ -3,14 +3,15 @@ evaluation/run_baseline.py
 
 Baseline RAG evaluation with MLflow GenAI evaluation.
 
-For every question in a dataset's questions.jsonl:
-  1. answer it with the app's own chat engine (build_chat_engine: same retrieval, prompt and model
-     settings as the /query endpoint, with an empty chat history), as the dataset's own eval account
-     (eval_accounts.py),
-  2. grade the answer with the judges in judges.py (the same local model, told it grades itself).
+A run has two phases, so the answer models and the judge are never in memory together:
+  1. answer every question in the dataset's questions.jsonl with the app's own chat engine
+     (build_chat_engine: same retrieval, prompt and model settings as the /query endpoint, with an
+     empty chat history), as the dataset's own eval account (eval_accounts.py). Each answer is saved
+     as an MLflow trace.
+  2. unload the answer models, then grade the saved traces with the judges in judges.py.
 
 Everything is logged to the MLflow server (MLFLOW_TRACKING_URI, default http://127.0.0.1:5000):
-  - params:    embedding model, LLM, judge model, top_k, chunk sizes and overlap, dataset
+  - params:    embedding model, LLM, judge model, top_k, reranker and its candidates, chunk settings, dataset
   - metrics:   mean correctness, faithfulness, answer_relevancy, context_precision,
                retrieval_hit_at_k (a gold file was retrieved), retrieval_all_gold_at_k (all of them
                were; differs only for questions with several gold files), failed_predictions,
@@ -27,8 +28,10 @@ Usage (from backend/):
     .venv/bin/python evaluation/run_baseline.py --dataset mini_wikipedia --limit 3        # pilot
     .venv/bin/python evaluation/run_baseline.py --dataset bg --ids bg-001,bg-033          # pilot
     .venv/bin/python evaluation/run_baseline.py --dataset mini_wikipedia --predict-only   # no judge
+    .venv/bin/python evaluation/run_baseline.py --dataset bg --rerank --top-k 4 --label rerank   # as the app
 """
 import argparse
+import gc
 import hashlib
 import json
 import os
@@ -53,23 +56,21 @@ os.environ.setdefault("MLFLOW_GENAI_EVAL_MAX_WORKERS", "1")
 os.environ.setdefault("MLFLOW_GENAI_EVAL_MAX_SCORER_WORKERS", "1")
 
 import mlflow
+import ollama
 import pandas as pd
+import torch
 from llama_index.core.schema import MetadataMode
-from llama_index.embeddings.ollama import OllamaEmbedding
 from llama_index.llms.ollama import Ollama
 
 from app.dependencies import DatabasePool
 from app.services.chat_service import PgVectorRetriever, build_chat_engine
+from app.services.embeddings import EMBED_MODEL, build_embed_model
+from app.services.ingestion_service import CHUNK_SETTINGS
+from app.services.reranker import RERANK_CANDIDATES, RERANK_MODEL, build_reranker
 from app.services.retriever import VectorRetrieverService
 from eval_accounts import ACCOUNTS
 
-# Chunking used at ingestion (app/services/ingestion_service.py). Logged as params so runs stay comparable.
-CHUNK_MIN_CHARS = 300
-CHUNK_MAX_CHARS = 1200
-CHUNK_OVERLAP = 0  # the chunker does not overlap chunks
-CHUNK_PERCENTILE = 90
 
-EMBED_MODEL = "bge-m3"
 LLM_MODEL = "qwen3.5:9b"
 OLLAMA_URL = "http://localhost:11434"
 
@@ -152,18 +153,20 @@ def check_corpus(dataset: str, corpus: dict[str, int], questions: list[dict]) ->
 class Pipeline:
     """The app's chat engine for one account: single turn, all of the account's documents."""
 
-    def __init__(self, user_id: int, top_k: int):
+    def __init__(self, user_id: int, top_k: int, rerank: bool = False, candidates: int = RERANK_CANDIDATES):
         self.user_id = user_id
         self.top_k = top_k
-        self.retriever_service = VectorRetrieverService(
-            DatabasePool(), OllamaEmbedding(model_name=EMBED_MODEL, base_url=OLLAMA_URL)
-        )
+        self.candidates = candidates
+        self.retriever_service = VectorRetrieverService(DatabasePool(), build_embed_model())
+        # As in the app (app/main.py): the search fetches `candidates` chunks, the reranker keeps top_k
+        self.reranker = build_reranker() if rerank else None
         # Same settings as the app's startup (app/main.py); temperature is left unset there too
         self.llm = Ollama(model=LLM_MODEL, base_url=OLLAMA_URL, request_timeout=120.0, thinking=False)
 
     @mlflow.trace(name="predict")
     def predict(self, question: str) -> dict:
-        retriever = PgVectorRetriever(self.retriever_service, user_id=self.user_id, top_k=self.top_k)
+        retriever = PgVectorRetriever(self.retriever_service, user_id=self.user_id, top_k=self.top_k,
+                                      reranker=self.reranker, candidates=self.candidates)
         engine = build_chat_engine(retriever, self.llm, history=[], condense_llm=self.llm)
         response = engine.chat(question)
         return {
@@ -186,6 +189,23 @@ def join_chunks(chunks: list[dict]) -> str:
 
 def has_answer(output) -> bool:
     return bool(output and (output.get("answer") or "").strip())
+
+
+def unload_from_ollama(model: str) -> None:
+    """Frees a model's memory now instead of after Ollama's idle timeout. Nothing happens if it isn't loaded."""
+    try:
+        ollama.Client(host=OLLAMA_URL).generate(model=model, keep_alive=0)
+    except Exception as e:
+        print(f"WARNING: could not unload {model} from Ollama: {e}", flush=True)
+
+
+def release_embedding_memory() -> None:
+    """Returns the GPU memory of an embedding model that is no longer referenced."""
+    gc.collect()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+    elif torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def build_scorers(judges):
@@ -312,8 +332,12 @@ def rows_from_traces(trace_ids: list[str], questions: list[dict]) -> list[dict]:
     return rows
 
 
-def predict_only_rows(pipeline: Pipeline, questions: list[dict]) -> list[dict]:
-    rows = []
+def answer_all(pipeline: Pipeline, questions: list[dict]) -> list[tuple]:
+    """
+    Answers the questions one at a time. Returns (question, output, error, trace id) for each; a failed
+    prediction has a trace too, with the exception in it.
+    """
+    answers = []
     for i, q in enumerate(questions, start=1):
         try:
             output, error = pipeline.predict(q["question"]), ""
@@ -321,9 +345,25 @@ def predict_only_rows(pipeline: Pipeline, questions: list[dict]) -> list[dict]:
                 error = "prediction failed: empty answer"
         except Exception as e:
             output, error = None, f"prediction failed: {e}"
-        rows.append(make_row(q, output, None, error, ""))
-        print(f"[{i}/{len(questions)}] {q['question_id']} {'FAILED' if error else 'done'}", flush=True)
-    return rows
+        answers.append((q, output, error, mlflow.get_last_active_trace_id(thread_local=True)))
+        print(f"[{i}/{len(questions)}] {q['question_id']} {'FAILED' if error else 'answered'}", flush=True)
+    return answers
+
+
+def predict_only_rows(pipeline: Pipeline, questions: list[dict]) -> list[dict]:
+    return [make_row(q, output, None, error, "") for q, output, error, _ in answer_all(pipeline, questions)]
+
+
+def saved_traces(answers: list[tuple]) -> list[dict]:
+    """The evaluation data for phase 2: each answer's trace with its reference answer."""
+    mlflow.flush_trace_async_logging()  # traces are written in the background
+    data = []
+    for q, _, _, trace_id in answers:
+        trace = mlflow.get_trace(trace_id) if trace_id else None
+        if trace is None:
+            raise SystemExit(f"No trace was saved for {q['question_id']}; nothing was judged.")
+        data.append({"trace": trace, "expectations": {"expected_response": q["answer"]}})
+    return data
 
 
 def run(args):
@@ -336,7 +376,7 @@ def run(args):
             raise SystemExit(f"Not every id was found once in the {args.dataset} questions: {wanted}")
     user_id, corpus = find_corpus(eval_email(args.dataset))
     unexpected = check_corpus(args.dataset, corpus, questions)
-    pipeline = Pipeline(user_id, args.top_k)
+    pipeline = Pipeline(user_id, args.top_k, args.rerank, args.candidates)
 
     if args.predict_only:
         run_type, judge_name = "predict-only", "none"
@@ -345,7 +385,7 @@ def run(args):
 
         run_type = "baseline" if len(questions) == total else "pilot"
         judge_name = judges.JUDGE_MODEL
-    run_name = f"{run_type}-{args.dataset}"
+    run_name = "-".join(filter(None, [run_type, args.dataset, args.label]))
 
     mlflow.set_experiment(args.experiment)
     with mlflow.start_run(run_name=run_name, tags={"run_type": run_type, "complete": "false"}) as active_run:
@@ -362,19 +402,35 @@ def run(args):
             "answer_engine": "app.services.chat_service.build_chat_engine",
             "judge_model": judge_name,
             "judge_is_generator": "yes" if judge_name.endswith(LLM_MODEL) else "no",
-            "top_k": args.top_k,
-            "chunk_min_chars": CHUNK_MIN_CHARS,
-            "chunk_max_chars": CHUNK_MAX_CHARS,
-            "chunk_overlap": CHUNK_OVERLAP,
-            "chunk_percentile": CHUNK_PERCENTILE,
+            "top_k": args.top_k,  # chunks the LLM gets
+            "reranker": RERANK_MODEL if args.rerank else "none",
+            "retrieval_candidates": max(args.candidates, args.top_k) if args.rerank else args.top_k,
+            # The settings in the code now. Re-ingest after changing them (scripts/reingest.py),
+            # or the stored chunks don't match what is logged here.
+            **{f"chunk_{k}": v for k, v in CHUNK_SETTINGS.items()},
         })
 
         if args.predict_only:
             rows = predict_only_rows(pipeline, questions)
         else:
-            data = [{"inputs": {"question": q["question"]}, "expectations": {"expected_response": q["answer"]}}
-                    for q in questions]
-            result = mlflow.genai.evaluate(data=data, predict_fn=pipeline.predict, scorers=build_scorers(judges))
+            judge_in_ollama = judges.JUDGE_BASE_URL.startswith(OLLAMA_URL)
+            judge_model = judge_name.split(":/", 1)[-1]  # "openai:/name" -> Ollama's "name"
+
+            print("Phase 1 of 2: answering the questions", flush=True)
+            if judge_in_ollama and judge_model != LLM_MODEL:
+                unload_from_ollama(judge_model)  # may still be loaded from an earlier run
+            mlflow.llama_index.autolog()  # retrieval and LLM steps inside each trace
+            answers = answer_all(pipeline, questions)
+            mlflow.llama_index.autolog(disable=True)
+            data = saved_traces(answers)
+
+            if judge_model != LLM_MODEL:
+                unload_from_ollama(LLM_MODEL)
+            del pipeline  # the only reference to the embedding model and the reranker
+            release_embedding_memory()
+
+            print("Phase 2 of 2: judging the saved answers", flush=True)
+            result = mlflow.genai.evaluate(data=data, scorers=build_scorers(judges))
             rows = rows_from_traces(list(result.tables["eval_results"]["trace_id"]), questions)
 
         table = pd.DataFrame(rows)
@@ -414,7 +470,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", default="mini_wikipedia", help="folder under evaluation/datasets/")
     parser.add_argument("--experiment", default="rag-baseline")
-    parser.add_argument("--top-k", type=int, default=3)
+    parser.add_argument("--top-k", type=int, default=3, help="chunks the LLM gets")
+    parser.add_argument("--rerank", action="store_true", help=f"rerank with {RERANK_MODEL}, as the app does")
+    parser.add_argument("--candidates", type=int, default=RERANK_CANDIDATES,
+                        help="chunks the vector search fetches for the reranker (with --rerank)")
+    parser.add_argument("--label", default="", help="added to the run name, e.g. chunk-overlap")
     parser.add_argument("--limit", type=int, default=None, help="only the first N questions (pilot)")
     parser.add_argument("--ids", help="only these question ids, comma-separated (pilot)")
     parser.add_argument("--predict-only", action="store_true", help="run the pipeline without the judge")

@@ -19,9 +19,16 @@ it writes goes to evaluation/datasets/<dataset>/.
 
 The LLM output differs between runs, so keep testset_raw.jsonl: rerunning step 2 gives other questions.
 
+--chunked (used for the Wikipedia articles, which are up to 32 000 characters): the documents are split
+here into passages of at most CHUNKED_PASSAGE_CHARS along their headings, and Ragas only extracts
+entities from those passages and writes single-hop questions about one passage each. Ragas never sees a
+whole document, so the model's context stays at CHUNKED_CONTEXT_WINDOW (8k) tokens.
+
 Usage (from backend/; needs Ollama):
     .venv/bin/python evaluation/generate_testset.py --dataset bg --size 34
     .venv/bin/python evaluation/generate_testset.py --dataset bg --size 6 --only РЕГЛАМЕНТ --tag pdf
+    .venv/bin/python evaluation/generate_testset.py --dataset bg --size 75 --tag wiki --chunked \\
+        --only "Уикипедия - Никола Вапцаров|Уикипедия - Атанас Далчев|Уикипедия - Елин Пелин|..."
     .venv/bin/python evaluation/generate_testset.py --dataset bg --apply-review
 """
 import argparse
@@ -42,12 +49,22 @@ from llama_index.core import Document
 from app.services.parsers import SUPPORTED, read_blocks
 
 LLM_MODEL = "qwen3.5:9b"
-EMBED_MODEL = "bge-m3"
 OLLAMA_URL = "http://localhost:11434"
 # Must hold a whole document plus the prompt (the longest document here is about 16 000 characters)
 CONTEXT_WINDOW = 16384
 MAX_REPLY_TOKENS = 4096
 SEED = 42
+# --chunked mode: a passage plus Ragas's longest prompt fits comfortably in 8k tokens
+CHUNKED_CONTEXT_WINDOW = 8192
+CHUNKED_PASSAGE_CHARS = 2500
+CHUNKED_MIN_PASSAGE_CHARS = 400
+# Who asks the questions. Ragas would otherwise make these up from document summaries, which
+# --chunked mode doesn't build.
+PERSONAS = [
+    ("Ученик", "Ученик в гимназията, който се подготвя за матура по българска литература."),
+    ("Учител", "Учител по литература, който подготвя урок за живота и творчеството на български писатели."),
+    ("Читател", "Любител на българската история и литература, който иска да провери конкретни факти."),
+]
 
 # Added by Ragas to every question-writing prompt. In Bulgarian: write everything in Bulgarian; the
 # question must be understandable on its own and name the work, author, character or event it is about;
@@ -70,6 +87,33 @@ def load_documents(folder: Path) -> list[Document]:
     if not documents:
         raise SystemExit(f"No {', '.join(SUPPORTED)} files in {folder}")
     return documents
+
+
+def passages(path: Path) -> list[str]:
+    """
+    Splits one document into passages along its headings, each at most CHUNKED_PASSAGE_CHARS long.
+    The section's heading starts each passage, so a question can name what the passage is about.
+    """
+    blocks = read_blocks(str(path))
+    title = next((t for _, t, style in blocks if style.lower().startswith("title")), path.stem)
+    out, heading, current = [], "", []
+
+    def flush():
+        text = "\n".join(current).strip()
+        if len(text) >= CHUNKED_MIN_PASSAGE_CHARS:
+            out.append(f"{title} – {heading}\n{text}" if heading else f"{title}\n{text}")
+        current.clear()
+
+    for _, text, style in blocks:
+        if style.lower().startswith(("heading", "title")):
+            flush()
+            heading = text if not style.lower().startswith("title") else ""
+            continue
+        if current and sum(len(t) for t in current) + len(text) > CHUNKED_PASSAGE_CHARS:
+            flush()
+        current.append(text)
+    flush()
+    return out
 
 
 def context_sources(graph) -> dict[str, str]:
@@ -101,15 +145,17 @@ def source_files(contexts: list[str], sources: dict[str, str]) -> list[str]:
     return files
 
 
-def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "", tag: str = ""):
+def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "", tag: str = "",
+             chunked: bool = False):
     import httpx
     from ollama import AsyncClient
-    from llama_index.embeddings.ollama import OllamaEmbedding
+    from app.services.embeddings import build_embed_model
     from langchain_core.documents import Document as LangchainDocument
     from llama_index.llms.ollama import Ollama
     from ragas.dataset_schema import SingleTurnSample
     from ragas.run_config import RunConfig
     from ragas.testset import TestsetGenerator
+    from ragas.testset.persona import Persona
     from ragas.testset.graph import KnowledgeGraph, Node, NodeType
     from ragas.testset.synthesizers import (
         MultiHopAbstractQuerySynthesizer,
@@ -118,6 +164,7 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
     )
     from ragas.testset.synthesizers.base import QueryStyle
     from ragas.testset.transforms import apply_transforms, default_transforms
+    from ragas.testset.transforms.extractors.llm_based import NERExtractor
 
     def adjusted(synthesizer_class):
         class Adjusted(synthesizer_class):
@@ -140,7 +187,9 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
         return Adjusted
 
     random.seed(SEED)
-    documents = [d for d in load_documents(ROOT / "eval_documents" / folder.name) if only in d.metadata["file_name"]]
+    wanted = only.split("|")  # "a|b": files whose name contains a or b
+    documents = [d for d in load_documents(ROOT / "eval_documents" / folder.name)
+                 if any(w in d.metadata["file_name"] for w in wanted)]
     if not documents:
         raise SystemExit(f"No file name in eval_documents/{folder.name} contains {only!r}")
     suffix = f"_{tag}" if tag else ""
@@ -153,12 +202,12 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
     no_reuse = {"limits": httpx.Limits(max_keepalive_connections=0)}
     llm = Ollama(
         model=LLM_MODEL, base_url=OLLAMA_URL, request_timeout=600.0, thinking=False, json_mode=True,
-        temperature=0.3, context_window=CONTEXT_WINDOW,
+        temperature=0.3, context_window=CHUNKED_CONTEXT_WINDOW if chunked else CONTEXT_WINDOW,
         # num_predict caps the length of a reply, so a model that starts repeating itself can't run on
         additional_kwargs={"seed": SEED, "num_predict": MAX_REPLY_TOKENS},
         async_client=AsyncClient(host=OLLAMA_URL, timeout=600.0, **no_reuse),
     )
-    embeddings = OllamaEmbedding(model_name=EMBED_MODEL, base_url=OLLAMA_URL, client_kwargs=no_reuse)
+    embeddings = build_embed_model()
     generator = TestsetGenerator.from_llama_index(llm, embeddings, llm_context=LLM_CONTEXT)
 
     # One request at a time: a single local Ollama can't serve Ragas's default of 16 in parallel
@@ -170,6 +219,16 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
     graph_path = folder / f"knowledge_graph{suffix}.json"
     if reuse_graph:
         graph = KnowledgeGraph.load(graph_path)
+    elif chunked:
+        graph = KnowledgeGraph(nodes=[
+            Node(type=NodeType.CHUNK, properties={"page_content": text, "document_metadata": d.metadata})
+            for d in documents
+            for text in passages(ROOT / "eval_documents" / folder.name / d.metadata["file_name"])
+        ])
+        print(f"{len(graph.nodes)} passages")
+        ner = NERExtractor(llm=generator.llm, filter_nodes=lambda node: node.type == NodeType.CHUNK)
+        apply_transforms(graph, [ner], run_config)
+        graph.save(graph_path)
     else:
         graph = KnowledgeGraph(nodes=[
             Node(type=NodeType.DOCUMENT, properties={"page_content": d.text, "document_metadata": d.metadata})
@@ -182,13 +241,14 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
         apply_transforms(graph, transforms, run_config)
         graph.save(graph_path)
     generator.knowledge_graph = graph
+    if chunked:
+        generator.persona_list = [Persona(name=n, role_description=r) for n, r in PERSONAS]
 
     # Ragas's default mix: equal shares of the types the graph supports (multi-hop needs related passages)
-    candidates = [
-        adjusted(cls)(llm=generator.llm, llm_context=LLM_CONTEXT)
-        for cls in (SingleHopSpecificQuerySynthesizer, MultiHopAbstractQuerySynthesizer,
-                    MultiHopSpecificQuerySynthesizer)
-    ]
+    # --chunked: one passage per question only; there are no summaries for the multi-hop types
+    classes = (SingleHopSpecificQuerySynthesizer,) if chunked else (
+        SingleHopSpecificQuerySynthesizer, MultiHopAbstractQuerySynthesizer, MultiHopSpecificQuerySynthesizer)
+    candidates = [adjusted(cls)(llm=generator.llm, llm_context=LLM_CONTEXT) for cls in classes]
     usable = []
     for synthesizer in candidates:
         try:
@@ -267,7 +327,9 @@ def main():
     parser.add_argument("--size", type=int, default=30, help="how many samples to ask Ragas for")
     parser.add_argument("--apply-review", action="store_true", help="write questions.jsonl from the review")
     parser.add_argument("--reuse-graph", action="store_true", help="use the saved knowledge_graph.json")
-    parser.add_argument("--only", default="", help="use only the files whose name contains this text")
+    parser.add_argument("--only", default="", help="use only the files whose name contains this text ('a|b': a or b)")
+    parser.add_argument("--chunked", action="store_true",
+                        help="split long documents into passages; single-hop questions, 8k context")
     parser.add_argument("--tag", default="", help="suffix for the output files of an extra run")
     parser.add_argument("--force", action="store_true", help="overwrite an existing testset_raw.jsonl")
     args = parser.parse_args()
@@ -281,7 +343,7 @@ def main():
     raw_path = folder / (f"testset_raw_{args.tag}.jsonl" if args.tag else "testset_raw.jsonl")
     if raw_path.exists() and not args.force:
         raise SystemExit(f"{raw_path} exists. A new run would give other questions; use --force to replace it.")
-    rows, failed = generate(folder, args.size, args.reuse_graph, args.only, args.tag)
+    rows, failed = generate(folder, args.size, args.reuse_graph, args.only, args.tag, args.chunked)
     write_jsonl(raw_path, rows)
     print(f"Wrote {len(rows)} samples to {raw_path} ({failed} failed to generate). Review them next.")
 

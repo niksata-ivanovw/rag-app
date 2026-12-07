@@ -112,7 +112,7 @@ export const UploadSection: React.FC = () => {
           </h4>
           <p className="upload-subtitle">
             {isUploading
-              ? 'Файлът се съхранява в MinIO и векторизира с bge-m3 в pgvector...'
+              ? 'Файлът се съхранява в MinIO и векторизира с multilingual-e5-large в pgvector...'
               : 'Плъзнете файл или кликнете за избор от компютъра'}
           </p>
         </div>

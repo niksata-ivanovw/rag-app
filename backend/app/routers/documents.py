@@ -1,7 +1,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.core.base.embeddings.base import BaseEmbedding
 
 from app.dependencies import DatabasePool, get_db_pool, get_embed_model, get_storage_service
 from app.routers.upload import handle_upload
@@ -21,7 +21,7 @@ async def upload_document(
     file: UploadFile = File(...),
     user_id: int = Depends(get_current_user_id),
     db_pool: DatabasePool = Depends(get_db_pool),
-    embed_model: OllamaEmbedding = Depends(get_embed_model),
+    embed_model: BaseEmbedding = Depends(get_embed_model),
     storage_service: MinioStorageService = Depends(get_storage_service),
 ):
     return await handle_upload(
