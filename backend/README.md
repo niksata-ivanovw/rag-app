@@ -2,8 +2,9 @@
 
 A FastAPI backend for asking questions about your own `.docx` and `.pdf` documents. It uses
 **PostgreSQL + pgvector** for search, **MinIO** for the original files, **LlamaIndex** for the chat engine,
-and local models: `intfloat/multilingual-e5-large` for embeddings (runs inside the Python process) and
-`qwen3.5:9b` in **Ollama** for answers.
+and local models: `intfloat/multilingual-e5-large` for embeddings,
+`BAAI/bge-reranker-v2-m3` for reranking (both run inside the Python process), and `qwen3.5:9b` in **Ollama**
+for answers.
 
 The web interface is in [`../frontend`](../frontend/README.md).
 
@@ -17,8 +18,9 @@ The web interface is in [`../frontend`](../frontend/README.md).
 | **MinIO** | Stores the original files in the `rag-documents` bucket, under a separate path per user. |
 | **PostgreSQL + pgvector** | Stores users, documents, chunks with their embeddings (1024 dimensions) and chat history. |
 | **Parsers** | Turn DOCX and PDF files into paragraphs, headings and table rows. |
-| **Chunking** | Splits at headings first. Long sections are also split where the topic changes, measured with embeddings. Chunks aim for 300–1200 characters and don't overlap. |
-| **Retrieval** | Exact cosine similarity search over the chunks the user is allowed to search. |
+| **Chunking** | Splits at headings first. Long sections are also split where the topic changes, measured with embeddings. Chunks aim for 300–1200 characters. Each chunk starts with a `document title > section` line and repeats up to 15% of the previous chunk of the same section. |
+| **Retrieval** | Exact cosine similarity search over the chunks the user is allowed to search. It fetches 8 candidate chunks. |
+| **Reranking** | A cross-encoder (`bge-reranker-v2-m3`) reads the question together with each candidate and keeps the best `top_k` (default 4) for the answer. |
 | **Chat engine** | LlamaIndex condense-plus-context: rewrites a follow-up into a standalone question, retrieves chunks, and answers only from them, in the question's language. |
 
 When a search is limited to some documents, earlier answers that came from other documents are left out of
@@ -44,6 +46,7 @@ backend/
 │       ├── file_validation.py   # Checks that an upload really is a readable PDF or DOCX
 │       ├── document_repository.py
 │       ├── retriever.py         # pgvector search
+│       ├── reranker.py          # Cross-encoder reranking of the retrieved chunks
 │       ├── chat_service.py      # LlamaIndex chat engine and prompts
 │       ├── chat_history.py      # Saved conversation, one per user
 │       ├── auth_service.py      # bcrypt password hashing and JWTs
@@ -54,7 +57,8 @@ backend/
 │   ├── migrate.py               # Applies the migrations
 │   ├── batch_ingest.py          # Ingests a folder of documents for one user
 │   ├── reingest.py              # Rebuilds chunks and vectors from the stored files
-│   └── build_mini_wikipedia_subset.py  # Builds the English evaluation data
+│   ├── build_mini_wikipedia_subset.py  # Builds the English evaluation data
+│   └── build_bg_wikipedia_docs.py      # Adds Bulgarian Wikipedia articles to the Bulgarian evaluation data
 └── requirements.txt
 ```
 
@@ -75,6 +79,9 @@ All commands below are run from the `backend/` folder.
 - **Embedding model.** [`intfloat/multilingual-e5-large`](https://huggingface.co/intfloat/multilingual-e5-large)
   is downloaded from Hugging Face the first time it is used (about 2.2 GB, kept in LlamaIndex's cache
   folder). It needs no Ollama. It reads at most 512 tokens of each passage and ignores the rest.
+- **Reranker.** [`BAAI/bge-reranker-v2-m3`](https://huggingface.co/BAAI/bge-reranker-v2-m3) is also downloaded
+  the first time (about 2.3 GB). On a GPU it runs in half precision and takes about 1.2 GB of memory. Set
+  `RERANK_ENABLED=0` to run without it.
 
 ### PostgreSQL with pgvector (port 5433)
 
@@ -175,13 +182,20 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 The API reads these from the environment. It doesn't load a `.env` file.
 
+One more variable controls retrieval:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `RERANK_ENABLED` | `1` | `0` turns the reranker off: plain vector search, and about 1.2 GB less memory. |
+
 ### 4. Run the API
 
 ```bash
 uvicorn app.main:app --reload --port 8000
 ```
 
-At startup the API loads the embedding model, and stops if it can't. It then warms up both models, so the
+At startup the API loads the embedding model and the reranker, and stops if it can't. It then warms up the
+embedding model and the LLM, so the
 first request doesn't have to wait for them. If the warmup fails, it logs a warning and starts anyway.
 
 - Swagger UI: <http://localhost:8000/docs>
@@ -250,7 +264,7 @@ as `uploaded_only` instead of `indexed`.
 | Field | Default | Meaning |
 |---|---|---|
 | `question` | required | At least 2 characters. |
-| `top_k` | `3` | Number of chunks to retrieve (1–10). |
+| `top_k` | `4` | Number of chunks the model gets (1–10). With the reranker on, the search fetches 8 (or `top_k`, if larger) and the reranker keeps the best `top_k`. |
 | `document_ids` | all documents | Search only these documents (ids from `GET /documents`, at most 200). |
 | `regenerate` | `false` | Replace the answer to the last question. Send the same question again. |
 
@@ -268,7 +282,7 @@ Response from `POST /query` (values shortened):
       "page": null,
       "chunk_index": 5,
       "section": "7. Лирически образи",
-      "metadata": {}
+      "metadata": {"rerank_score": 0.97}
     }
   ]
 }
@@ -305,11 +319,13 @@ python scripts/batch_ingest.py --email owner@example.com --dir path/to/folder
 The account must already exist. The script reads the `.docx` and `.pdf` files directly inside the folder
 (default: `documents/`) and skips names that account already has, so you can safely run it again.
 
-## Re-ingest after changing the embedding model
+## Re-ingest after changing the embedding model or the chunking
 
 Vectors from different models can't be compared. Both models can have 1024 dimensions, so mixing them gives
-no error, only wrong results. After changing the embedding model or the chunker, stop the API, back up the
-database and rebuild every document's chunks from its stored file:
+no error, only wrong results. Chunks made with older chunk settings keep working, but without the title
+headers and overlap. After changing the embedding model or the chunk settings (`CHUNK_SETTINGS` in
+`app/services/ingestion_service.py`), stop the API, back up the database and rebuild every document's chunks
+from its stored file:
 
 ```bash
 python scripts/reingest.py --dry-run
@@ -331,7 +347,7 @@ again or restore the database backup.
 | Dataset | Content |
 |---|---|
 | `mini_wikipedia` | English questions from [`rag-datasets/rag-mini-wikipedia`](https://huggingface.co/datasets/rag-datasets/rag-mini-wikipedia), each passage stored as its own DOCX file. Reviewed against the passages, with defective questions dropped or corrected. |
-| `bg` | Bulgarian questions generated with Ragas from your own Bulgarian documents, then reviewed. |
+| `bg` | 92 Bulgarian questions over 25 documents: your own literature essays and a race regulation, plus 18 Bulgarian Wikipedia articles. 8 of the articles have questions; 10 are distractors about similar authors (Dubarova, Fotev, Debelyanov, ...), so retrieval must find the right document among related ones. Generated with Ragas, then reviewed. |
 
 The documents, question sets, results, credentials and MLflow data are **ignored by Git**, so a fresh clone
 doesn't include them. Back up anything you can't recreate, especially the reviewed Bulgarian set.
@@ -348,17 +364,24 @@ large Ollama models out of memory at the same time.
 | `faithfulness` | Is every claim in the answer supported by the retrieved chunks? |
 | `answer_relevancy` | Does the answer respond to the question? |
 | `context_precision` | Are the useful chunks ranked above the others? |
-| `retrieval_hit_at_k` | Was at least one correct **file** retrieved? |
+| `retrieval_hit_at_k` | Was at least one correct **file** among the chunks the model got (after reranking)? |
 | `retrieval_all_gold_at_k` | Were all the correct files retrieved? |
 
 A file hit doesn't mean the right passage was retrieved. This matters for long documents with many chunks.
 
-MLflow also records the settings of each run (models, `top_k`, chunk settings, dataset fingerprint, corpus
-size) and saves a CSV with every question, answer, context, score and judge reason.
+MLflow also records the settings of each run (models, `top_k`, reranker and its number of candidates, every
+value of `CHUNK_SETTINGS`, dataset fingerprint, corpus size) and saves a CSV with every question, answer,
+context, score and judge reason. The chunk settings logged are the ones in the code: re-ingest the eval
+accounts after changing them, or the run won't match its parameters.
 
 > **Limitation:** the judge (`gemma4:12b` in Ollama) is an LLM, not a human, and it can be wrong or lenient.
 > The judge prompts only mention self-grading when the judge is the answer model (`qwen3.5:9b`), so that
 > notice is off for this judge. Read the failed and surprising rows yourself.
+>
+> To see how far to trust it, label rows of `evaluation/results/labeling/labels_bg.csv` by hand (1 or 0 in
+> `my_correctness` and `my_faithfulness`) and run `python evaluation/compare_labels.py`. On 30 labelled rows
+> the judge agreed on correctness 26 times. On faithfulness it agreed on 22 of 28, and every disagreement was
+> the judge being too strict, so faithfulness scores are probably a little low.
 
 The evaluation uses `mlflow.genai.evaluate()` with custom judges built with `make_judge`.
 
@@ -370,7 +393,13 @@ Run this from `backend/` and leave it running. Saved artifacts go to `mlartifact
 mlflow ui --host 127.0.0.1 --port 5000 --backend-store-uri sqlite:///evaluation/mlflow.db
 ```
 
-The UI is at <http://127.0.0.1:5000>.
+The UI is at <http://127.0.0.1:5000>. The runs are in the `rag-baseline` experiment.
+
+- Keep `--backend-store-uri`. Without it MLflow opens `backend/mlflow.db`, an older file without these runs,
+  and the experiment seems to be missing.
+- Use `127.0.0.1`, not `localhost`. On a Mac, AirPlay Receiver also listens on port 5000 and answers with
+  `403 Forbidden`.
+- A run deleted in the UI is only hidden. Switch the run list from "Active" to "Deleted" to restore it.
 
 ### Set up a dataset
 
@@ -392,7 +421,16 @@ python evaluation/setup_eval_account.py --dataset mini_wikipedia
 python scripts/batch_ingest.py --email eval-bench@example.com --dir eval_documents/mini_wikipedia
 ```
 
-**Bulgarian.** First put your `.docx` and `.pdf` files in `eval_documents/bg/`.
+**Bulgarian.** First put your `.docx` and `.pdf` files in `eval_documents/bg/`. Then add the Wikipedia
+articles (needs internet, about a minute). They are saved as `.docx` with `Title` and `Heading` styles, so the
+chunker sees the same structure as in your essays:
+
+```bash
+python scripts/build_bg_wikipedia_docs.py
+```
+
+The articles are listed in `GOLD` and `DISTRACTORS` in the script. The text is from Bulgarian Wikipedia
+(CC BY-SA 4.0).
 
 ```bash
 python evaluation/setup_eval_account.py --dataset bg
@@ -444,6 +482,20 @@ runs, so a new run gives different questions.
 An existing raw file isn't overwritten without `--force`. `--reuse-graph` reuses the saved knowledge graph.
 The generation instructions are written for Bulgarian.
 
+**Long documents (the Wikipedia articles).** Ragas normally reads whole documents, which doesn't fit in an 8k
+context for articles of up to 32 000 characters. `--chunked` splits each document along its headings into
+passages of at most 2 500 characters and writes one single-hop question per passage, so the model never
+needs more than 8k tokens. Give the gold articles with `--only`, separated by `|`:
+
+```bash
+python evaluation/generate_testset.py --dataset bg --size 75 --tag wiki --chunked \
+  --only "Уикипедия - Никола Вапцаров|Уикипедия - Атанас Далчев|Уикипедия - Елин Пелин|Уикипедия - Христо Ботев|Уикипедия - Иван Вазов|Уикипедия - Пейо Яворов|Уикипедия - Христо Смирненски|Уикипедия - Йордан Йовков"
+```
+
+This writes `testset_raw_wiki.jsonl`. Review it like the others: `--apply-review` combines every
+`testset_raw*.jsonl` with `review.json`. Of 74 samples, 8 were dropped and 20 corrected (cut-off answers,
+questions that didn't name the author, wrong facts).
+
 Each line of `questions.jsonl` needs `question_id`, `question`, `answer` and `gold_file`. A question that
 needs several files can also list them in `gold_files`.
 
@@ -464,26 +516,31 @@ Try a few questions first:
 python evaluation/run_baseline.py --dataset bg --limit 3
 ```
 
-Then run the full baseline for each dataset:
+Then run the full evaluation for each dataset. To measure the app as it runs now, with the reranker:
 
 ```bash
-python evaluation/run_baseline.py --dataset mini_wikipedia
+python evaluation/run_baseline.py --dataset mini_wikipedia --rerank --top-k 4 --label rerank
 ```
 
 ```bash
-python evaluation/run_baseline.py --dataset bg
+python evaluation/run_baseline.py --dataset bg --rerank --top-k 4 --label rerank
 ```
+
+Without `--rerank` the runner uses plain vector search, as the app did before the reranker.
 
 | Option | Meaning |
 |---|---|
 | `--limit N` | Only the first N questions. |
 | `--ids a,b,c` | Only these question ids. |
-| `--top-k N` | Number of retrieved chunks (default 3). |
+| `--top-k N` | Number of chunks the model gets (default 3). |
+| `--rerank` | Rerank with `bge-reranker-v2-m3`, as the app does. |
+| `--candidates N` | With `--rerank`: chunks the search fetches for the reranker (default 8). |
+| `--label TEXT` | Added to the run name, for example `rerank` gives `baseline-bg-rerank`. |
 | `--predict-only` | Answer the questions without judging them. |
 | `--experiment NAME` | MLflow experiment (default `rag-baseline`). |
 
 Full runs are named `baseline-<dataset>`, partial runs `pilot-<dataset>`, and runs without judging
-`predict-only-<dataset>`. A run with a missing answer or score is renamed `incomplete-…` and marked as
+`predict-only-<dataset>`, each followed by `-<label>` if you gave one. A run with a missing answer or score is renamed `incomplete-…` and marked as
 failed; don't use its averages. CSV copies are also saved in `evaluation/results/`.
 
 The runner warns if the account contains documents that aren't in `eval_documents/<dataset>/`, because they
@@ -494,6 +551,26 @@ can change the results. It stops if a required file hasn't been ingested.
 | `MLFLOW_TRACKING_URI` | `http://127.0.0.1:5000` |
 | `EVAL_JUDGE_MODEL` | `openai:/gemma4:12b` |
 | `EVAL_JUDGE_BASE_URL` | `http://localhost:11434/v1/chat/completions` (Ollama's OpenAI-compatible endpoint) |
+
+### Results so far
+
+One run per configuration, December 2026, `multilingual-e5-large`, answers by `qwen3.5:9b`, judged by
+`gemma4:12b`. The run names are the ones in MLflow.
+
+| Run | Dataset | Correctness | Faithfulness | Context precision | Hit |
+|---|---|---|---|---|---|
+| `run1-baseline-bg-92q`: no overlap, top 3 | bg | 0.61 | 0.88 | 0.60 | 0.72 |
+| `baseline-bg-run2-overlap-title`: overlap and title headers, top 3 | bg | 0.88 | 0.88 | 0.84 | 1.00 |
+| `baseline-bg-run3-rerank`: plus reranker, best 4 of 8 | bg | 0.96 | 0.95 | 0.94 | 1.00 |
+| `baseline-mini_wikipedia-e5`: no overlap, top 3 | mini_wikipedia | 0.98 | 0.95 | 0.95 | 1.00 |
+| `baseline-mini_wikipedia-run2-overlap-title` | mini_wikipedia | 1.00 | 0.94 | 0.96 | 1.00 |
+| `baseline-mini_wikipedia-run3-rerank` | mini_wikipedia | 0.98 | 0.95 | 0.99 | 1.00 |
+
+- With 92 questions, differences under about 5 points are within the noise. The English set is too easy to
+  show an effect.
+- The `bg` hit rate is 1.00 again after the title headers. Most questions name the author, and the header puts
+  that name in every chunk. Questions that don't name their subject would show more.
+- Run 1 used the old chunks. Both eval accounts now hold chunks made with the current `CHUNK_SETTINGS`.
 
 ---
 
