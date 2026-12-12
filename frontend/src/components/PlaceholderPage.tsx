@@ -16,7 +16,7 @@ export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({ icon: Icon, ti
       </div>
       <h2 className="placeholder-title">{title}</h2>
       <p className="placeholder-desc">{description}</p>
-      <span className="soon-chip">Очаквайте скоро</span>
+      <span className="soon-chip">Още не е готово</span>
     </div>
   </section>
 );

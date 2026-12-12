@@ -1,35 +1,23 @@
+import axios from 'axios';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import type { DocumentItem, ChatMessage, InvalidFileDetail, ServerChatMessage } from '../types';
+import { useMatch, useNavigate } from 'react-router-dom';
+import type { DocumentItem, ChatMessage, ChatSession, InvalidFileDetail, ServerChatMessage } from '../types';
 import { api, ApiError } from '../api/client';
 import { RagContext, type UploadResult } from './ragContextInstance';
 
 /** abort() reason that means "the user pressed Stop" (clearing the chat aborts without it) */
 const STOP_REASON = 'user-stopped';
-const SELECTED_IDS_KEY = 'rag_selected_doc_ids';
-// Left over from older versions: the file-name based selection, the per-browser chat session id
-// (the chat session is now the logged-in account) and the chat itself (now loaded from the server)
-const LEGACY_KEYS = ['rag_selected_doc', 'rag_session_id', 'rag_chat_messages'];
+// Left over from older versions: the file-name based selection, the per-browser chat session id,
+// the chat itself and the one document selection shared by all chats (each chat now has its own scope, on the server)
+const LEGACY_KEYS = ['rag_selected_doc', 'rag_session_id', 'rag_chat_messages', 'rag_selected_doc_ids'];
 
-const loadSelectedIds = (): number[] => {
+const removeLegacyKeys = (): number[] => {
   try {
     LEGACY_KEYS.forEach((key) => localStorage.removeItem(key));
-    const saved = localStorage.getItem(SELECTED_IDS_KEY);
-    if (saved) {
-      const parsed: unknown = JSON.parse(saved);
-      // ids used to be file names (strings); those are dropped here
-      if (Array.isArray(parsed)) return parsed.filter((x): x is number => Number.isInteger(x));
-    }
   } catch {
-    // corrupted storage: start with no selection
+    // storage not available: nothing to clean up
   }
   return [];
-};
-
-/** Drops selected ids whose documents no longer exist; keeps the same array if nothing changed. */
-const pruneSelection = (ids: number[], docs: DocumentItem[]): number[] => {
-  const existing = new Set(docs.map((d) => d.id));
-  const kept = ids.filter((id) => existing.has(id));
-  return kept.length === ids.length ? ids : kept;
 };
 
 const MIME_LABELS: Record<string, string> = {
@@ -62,11 +50,11 @@ const invalidFileMessage = (fileName: string, detail?: InvalidFileDetail | strin
   }
 };
 
-// While another tab is generating an answer, check for it this often
+// While another tab is generating an answer in the open chat, check for it this often
 const OTHER_TAB_POLL_MS = 3000;
 
 const BUSY_MESSAGE =
-  'В момента се генерира друг отговор за този акаунт (в друг раздел или прозорец). Изчакайте го да завърши или го спрете там.';
+  'В момента се генерира друг отговор за този акаунт (в друг чат, раздел или прозорец). Изчакайте го да завърши или го спрете.';
 
 const formatTimestamp = (iso: string): string => {
   const date = new Date(iso);
@@ -77,7 +65,7 @@ const formatTimestamp = (iso: string): string => {
 const fromServer = (m: ServerChatMessage): ChatMessage => ({
   id: `msg-${m.id}`,
   role: m.role,
-  content: m.status === 'error' && m.error ? (m.content ? `${m.content}\n\n⚠️ ${m.error}` : `⚠️ ${m.error}`) : m.content,
+  content: m.status === 'error' && m.error ? (m.content ? `${m.content}\n\n${m.error}` : m.error) : m.content,
   timestamp: formatTimestamp(m.created_at),
   targetFiles: m.target_files,
   sources: m.sources,
@@ -92,12 +80,46 @@ const nowTime = () => new Date().toLocaleTimeString([], { hour: '2-digit', minut
 export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [loadingDocuments, setLoadingDocuments] = useState<boolean>(false);
-  const [selectedDocumentIds, setSelectedDocumentIds] = useState<number[]>(loadSelectedIds);
+  // Documents a new chat (not created yet) will search in; an existing chat keeps its scope on the server
+  const [draftScope, setDraftScope] = useState<number[]>(removeLegacyKeys);
 
-  // The account's conversation, loaded from the server (the same in every browser)
+  const navigate = useNavigate();
+  // useNavigate changes identity when the page changes; effects below must not re-run because of that
+  const navigateRef = useRef(navigate);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  });
+
+  // The user's chats (most recently used first). All of them search the same documents.
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+
+  // The open chat comes from the URL: /chat/:id. /chat alone is a new chat that doesn't exist on the server
+  // until its first question is sent. On the other pages (documents, ...) the open chat stays as it was.
+  const chatMatch = useMatch('/chat/:sessionId');
+  const newChatMatch = useMatch('/chat');
+  const idInUrl = chatMatch ? Number(chatMatch.params.sessionId) : NaN;
+  // a malformed id (/chat/abc) is treated as a new chat
+  const routeSessionId: number | null | undefined = chatMatch
+    ? Number.isInteger(idInUrl) ? idInUrl : null
+    : newChatMatch ? null : undefined;
+  const [activeSessionId, setActiveSessionId] = useState<number | null>(routeSessionId ?? null);
+  if (routeSessionId !== undefined && routeSessionId !== activeSessionId) {
+    setActiveSessionId(routeSessionId);
+  }
+  const onChatPage = Boolean(chatMatch || newChatMatch);
+  const onChatPageRef = useRef(onChatPage);
+  useEffect(() => {
+    onChatPageRef.current = onChatPage;
+  });
+
+  // The open chat's messages, loaded from the server (the same in every browser)
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
+  // Read by async code, which would otherwise see a stale chat
+  const activeSessionRef = useRef<number | null>(activeSessionId);
+  // A chat created by sendMessage: its messages are already on screen, so opening it must not reload them
+  const createdSessionRef = useRef<number | null | undefined>(undefined);
 
   const [isQuerying, setIsQuerying] = useState<boolean>(false);
 
@@ -105,10 +127,12 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => () => abortRef.current?.abort(), []);
   const [backendOnline, setBackendOnline] = useState<boolean>(true);
 
-  // Sync selection to localStorage
-  useEffect(() => {
-    localStorage.setItem(SELECTED_IDS_KEY, JSON.stringify(selectedDocumentIds));
-  }, [selectedDocumentIds]);
+  // The open chat's scope, without documents that no longer exist (empty = all documents)
+  const selectedDocumentIds = useMemo(() => {
+    const scope = activeSessionId === null ? draftScope : (sessions.find((s) => s.id === activeSessionId)?.document_ids ?? []);
+    const existing = new Set(documents.map((d) => d.id));
+    return scope.filter((id) => existing.has(id));
+  }, [activeSessionId, draftScope, sessions, documents]);
 
   // Keep the order of the document list, not the order of clicking
   const selectedDocuments = useMemo(() => {
@@ -122,41 +146,87 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     isQueryingRef.current = isQuerying;
   }, [isQuerying]);
 
-  /** Replaces the chat with the server's copy, unless this tab is streaming an answer right now */
-  const loadHistory = useCallback(async () => {
-    if (isQueryingRef.current) return;
+  const refreshSessions = useCallback(async () => {
     try {
-      const { messages: stored } = await api.getChatHistory();
-      if (!isQueryingRef.current) setMessages(stored.map(fromServer));
+      setSessions(await api.getSessions());
     } catch (err) {
-      console.warn('Failed to load chat history:', err);
+      console.warn('Failed to load chats:', err);
     }
   }, []);
 
-  // Load on start, and again whenever the tab comes back into view: another browser or tab
-  // may have asked something or cleared the chat in the meantime
+  /** Closes the open chat (it was deleted): shows a new chat, without pulling the user off other pages */
+  const leaveChat = useCallback(() => {
+    if (onChatPageRef.current) navigateRef.current('/chat', { replace: true });
+    else setActiveSessionId(null);
+  }, []);
+
+  /**
+   * Replaces the open chat with the server's copy, unless this tab is streaming an answer right now
+   * (`force`: when switching chats, whatever was streaming is being aborted anyway).
+   */
+  const loadHistory = useCallback(
+    async (sessionId: number, force = false) => {
+      if (!force && isQueryingRef.current) return;
+      try {
+        const { messages: stored } = await api.getChatHistory(sessionId);
+        if (activeSessionRef.current !== sessionId) return; // the user moved on to another chat
+        if (force || !isQueryingRef.current) setMessages(stored.map(fromServer));
+      } catch (err) {
+        if (activeSessionRef.current !== sessionId) return;
+        if (axios.isAxiosError(err) && err.response?.status === 404) {
+          // deleted (maybe in another tab) or not this account's: go to a new chat
+          leaveChat();
+          refreshSessions();
+        } else {
+          console.warn('Failed to load chat history:', err);
+        }
+      }
+    },
+    [leaveChat, refreshSessions]
+  );
+
+  // Opening another chat (or a new one): stop what is streaming into the old one and show the new one
   useEffect(() => {
+    activeSessionRef.current = activeSessionId;
+    if (createdSessionRef.current === activeSessionId) {
+      createdSessionRef.current = undefined;
+      return;
+    }
+    abortRef.current?.abort();
     // deferred so the state update doesn't happen synchronously inside the effect
-    const initial = setTimeout(loadHistory, 0);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') loadHistory();
+    const initial = setTimeout(() => {
+      if (activeSessionId === null) setMessages([]);
+      else loadHistory(activeSessionId, true);
+    }, 0);
+    return () => clearTimeout(initial);
+  }, [activeSessionId, loadHistory]);
+
+  // Come back to a tab: another browser or tab may have asked something or changed the chats meanwhile
+  useEffect(() => {
+    const refresh = () => {
+      refreshSessions();
+      if (activeSessionId !== null) loadHistory(activeSessionId);
     };
-    window.addEventListener('focus', loadHistory);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    const initial = setTimeout(refreshSessions, 0);
+    window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearTimeout(initial);
-      window.removeEventListener('focus', loadHistory);
+      window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [loadHistory]);
+  }, [activeSessionId, loadHistory, refreshSessions]);
 
   // An answer being generated in another tab: check back until it is done
   const answerInProgressElsewhere = !isQuerying && messages.some((m) => m.streaming);
   useEffect(() => {
-    if (!answerInProgressElsewhere) return;
-    const timer = setInterval(loadHistory, OTHER_TAB_POLL_MS);
+    if (!answerInProgressElsewhere || activeSessionId === null) return;
+    const timer = setInterval(() => loadHistory(activeSessionId), OTHER_TAB_POLL_MS);
     return () => clearInterval(timer);
-  }, [answerInProgressElsewhere, loadHistory]);
+  }, [answerInProgressElsewhere, activeSessionId, loadHistory]);
 
   // Fetch document list
   const fetchDocuments = useCallback(async () => {
@@ -165,7 +235,6 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const response = await api.getDocuments();
       const docs = response.documents || [];
       setDocuments(docs);
-      setSelectedDocumentIds((prev) => pruneSelection(prev, docs));
       setBackendOnline(true);
     } catch (err) {
       console.error('Failed to fetch documents:', err);
@@ -184,7 +253,6 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (active) {
           const docs = response.documents || [];
           setDocuments(docs);
-          setSelectedDocumentIds((prev) => pruneSelection(prev, docs));
           setBackendOnline(true);
         }
       } catch (err) {
@@ -211,13 +279,26 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  const toggleSelectDocument = (doc: DocumentItem) => {
-    setSelectedDocumentIds((prev) =>
-      prev.includes(doc.id) ? prev.filter((id) => id !== doc.id) : [...prev, doc.id]
-    );
+  /** Sets the documents the open chat searches in: saved on the server for an existing chat */
+  const setScope = (ids: number[]) => {
+    if (activeSessionId === null) {
+      setDraftScope(ids);
+      return;
+    }
+    const sessionId = activeSessionId;
+    const scope = ids.length > 0 ? ids : null;
+    setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, document_ids: scope } : s)));
+    api.setSessionScope(sessionId, scope).catch((err) => {
+      console.warn('Failed to save the chat scope:', err);
+      refreshSessions(); // show what the server has
+    });
   };
 
-  const clearDocumentSelection = () => setSelectedDocumentIds([]);
+  const toggleSelectDocument = (doc: DocumentItem) => {
+    setScope(selectedDocumentIds.includes(doc.id) ? selectedDocumentIds.filter((id) => id !== doc.id) : [...selectedDocumentIds, doc.id]);
+  };
+
+  const clearDocumentSelection = () => setScope([]);
 
   const uploadDocument = async (file: File): Promise<UploadResult> => {
     try {
@@ -225,7 +306,7 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await fetchDocuments();
       return {
         success: true,
-        message: result.message || `Файлът "${file.name}" беше качен и индексиран успешно (${result.chunks_indexed} чънка).`,
+        message: result.message || `Файлът „${file.name}“ е качен и индексиран (${result.chunks_indexed} чънка).`,
       };
     } catch (err: unknown) {
       let errorMsg = 'Грешка при качване на файла.';
@@ -252,11 +333,10 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteDocument = async (documentId: number): Promise<{ success: boolean; message: string }> => {
     try {
       const result = await api.deleteDocument(documentId);
-      setSelectedDocumentIds((prev) => prev.filter((id) => id !== documentId));
       await fetchDocuments();
       return {
         success: true,
-        message: result.message || `Документът беше успешно изтрит от MinIO и pgvector.`,
+        message: result.message || 'Документът е изтрит.',
       };
     } catch (err: unknown) {
       console.error('Delete error:', err);
@@ -285,7 +365,13 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
    * Streams an answer into the assistant message `assistantId` (already in `messages`).
    * With `regenerate`, the backend first drops the previous answer to this question from its history.
    */
-  const streamAnswer = async (question: string, assistantId: string, documentIds: number[], regenerate: boolean) => {
+  const streamAnswer = async (
+    sessionId: number,
+    question: string,
+    assistantId: string,
+    documentIds: number[],
+    regenerate: boolean
+  ) => {
     const updateAssistant = (update: (m: ChatMessage) => ChatMessage) =>
       setMessages((prev) => prev.map((m) => (m.id === assistantId ? update(m) : m)));
 
@@ -296,8 +382,8 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       await api.queryStream(
         {
+          session_id: sessionId,
           question,
-          top_k: 4,
           document_ids: documentIds.length > 0 ? documentIds : undefined,
           regenerate: regenerate || undefined,
         },
@@ -336,13 +422,14 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // keep whatever was already streamed, then show the error
         content: m.content ? `${m.content}
 
-⚠️ ${errorMsg}` : `⚠️ ${errorMsg}`,
+${errorMsg}` : errorMsg,
         error: true,
         streaming: false,
       }));
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
       setIsQuerying(false);
+      refreshSessions(); // new title and position in the list
     }
   };
 
@@ -371,12 +458,35 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const assistantMessage = newAssistantPlaceholder(targetFiles);
 
     setMessages((prev) => [...prev, userMessage, assistantMessage]);
-    await streamAnswer(userMessage.content, assistantMessage.id, documentIds, false);
+
+    let sessionId = activeSessionId;
+    if (sessionId === null) {
+      // A new chat only exists on the server once its first question is sent
+      setIsQuerying(true);
+      try {
+        sessionId = (await api.createSession(undefined, documentIds)).id;
+        setDraftScope([]); // the next new chat starts with all documents
+      } catch (err) {
+        console.error('Could not create a chat:', err);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMessage.id
+              ? { ...m, content: 'Чатът не можа да бъде създаден. Опитайте отново.', error: true, streaming: false }
+              : m
+          )
+        );
+        setIsQuerying(false);
+        return;
+      }
+      createdSessionRef.current = sessionId;
+      navigate(`/chat/${sessionId}`, { replace: true });
+    }
+    await streamAnswer(sessionId, userMessage.content, assistantMessage.id, documentIds, false);
   };
 
   /** Asks the last question again and replaces its answer with a new one (uses the current document scope). */
   const regenerateLastAnswer = async () => {
-    if (isQuerying || lastQuestion === null) return;
+    if (isQuerying || lastQuestion === null || activeSessionId === null) return;
 
     const documentIds = selectedDocuments.map((d) => d.id);
     const targetFiles = selectedDocuments.map((d) => d.filename);
@@ -388,17 +498,55 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // keep the question (with the scope it is now asked in), drop the old answer after it
       return [...prev.slice(0, i), { ...prev[i], targetFiles }, assistantMessage];
     });
-    await streamAnswer(lastQuestion, assistantMessage.id, documentIds, true);
+    await streamAnswer(activeSessionId, lastQuestion, assistantMessage.id, documentIds, true);
   };
 
   // Aborting the fetch closes the connection; the backend notices and stops the LLM too
   const stopGeneration = () => abortRef.current?.abort(STOP_REASON);
 
-  const clearMessages = () => {
+  /** Opens an empty chat. Nothing is created on the server until a question is sent. */
+  const startNewChat = () => {
+    navigate('/chat');
+  };
+
+  const renameSession = async (sessionId: number, title: string): Promise<boolean> => {
+    try {
+      const updated = await api.renameSession(sessionId, title);
+      setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, title: updated.title } : s)));
+      return true;
+    } catch (err) {
+      console.warn('Failed to rename chat:', err);
+      return false;
+    }
+  };
+
+  const deleteAllChats = async (): Promise<boolean> => {
     abortRef.current?.abort();
-    setMessages([]);
-    // Deletes the account's conversation; other open tabs show the empty chat once they are focused
-    api.resetSession().catch((err) => console.warn('Failed to reset chat session:', err));
+    try {
+      await api.deleteAllSessions();
+    } catch (err) {
+      console.warn('Failed to delete the chats:', err);
+      return false;
+    }
+    setSessions([]);
+    leaveChat();
+    return true;
+  };
+
+  const deleteSession = async (sessionId: number): Promise<boolean> => {
+    if (sessionId === activeSessionId) abortRef.current?.abort();
+    try {
+      await api.deleteSession(sessionId);
+    } catch (err) {
+      // already gone (another tab) counts as deleted
+      if (!(axios.isAxiosError(err) && err.response?.status === 404)) {
+        console.warn('Failed to delete chat:', err);
+        return false;
+      }
+    }
+    setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    if (sessionId === activeSessionId) leaveChat();
+    return true;
   };
 
   return (
@@ -413,13 +561,18 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         fetchDocuments,
         uploadDocument,
         deleteDocument,
+        sessions,
+        activeSessionId,
+        startNewChat,
+        renameSession,
+        deleteAllChats,
+        deleteSession,
         messages,
         isQuerying,
         sendMessage,
         lastQuestion,
         regenerateLastAnswer,
         stopGeneration,
-        clearMessages,
         backendOnline,
       }}
     >

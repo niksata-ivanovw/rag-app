@@ -29,6 +29,12 @@ Use the earlier conversation only to understand what the question refers to, nev
 If the excerpts do not contain the answer, say that the answer is not present in the selected documents,
 even if it was discussed earlier in the conversation."""
 
+def system_prompt_for(custom_prompt: str = "") -> str:
+    """The user's own system prompt (Settings), or SYSTEM_PROMPT when they have none.
+    CONTEXT_PROMPT, which tells the model to use only the retrieved excerpts, is separate and not editable."""
+    return (custom_prompt or "").strip() or SYSTEM_PROMPT
+
+
 # Key in ChatMessage.additional_kwargs that records which documents a turn was answered from
 SCOPE_KEY = "rag_scope"
 
@@ -181,6 +187,7 @@ def build_chat_engine(
     history: List[ChatMessage],
     condense_llm: Optional[LLM] = None,
     document_ids: Optional[Sequence[int]] = None,
+    system_prompt: str = "",
 ) -> RAGChatEngine:
     """
     `history` is the user's stored conversation (oldest first), each message tagged with its document scope.
@@ -191,7 +198,7 @@ def build_chat_engine(
         retriever=retriever,
         llm=llm,
         memory=ChatMemoryBuffer.from_defaults(chat_history=history, token_limit=HISTORY_TOKEN_LIMIT),
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=system_prompt_for(system_prompt),
         context_prompt=CONTEXT_PROMPT,
     )
     engine.condense_llm = condense_llm

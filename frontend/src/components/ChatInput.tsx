@@ -40,10 +40,10 @@ export const ChatInput: React.FC = () => {
         onKeyDown={handleKeyDown}
         placeholder={
           selectedDocuments.length === 1
-            ? `Задайте въпрос относно „${selectedDocuments[0].filename}“…`
+            ? `Въпрос към „${selectedDocuments[0].filename}“…`
             : selectedDocuments.length > 1
-              ? `Задайте въпрос относно ${selectedDocuments.length} избрани документа…`
-              : 'Задайте въпрос относно вашите документи…'
+              ? `Въпрос към ${selectedDocuments.length} избрани документа…`
+              : 'Въпрос към документите…'
         }
         rows={1}
         disabled={isQuerying}

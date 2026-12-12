@@ -8,6 +8,12 @@ import type {
   QueryResponse,
   QueryStreamEvent,
   ChatHistoryResponse,
+  ChatSession,
+  ChatSessionListResponse,
+  UserSettings,
+  SettingsUpdate,
+  ModelsResponse,
+  PullEvent,
   AuthUser,
   TokenResponse,
 } from '../types';
@@ -53,6 +59,46 @@ apiClient.interceptors.response.use(undefined, (error) => {
   }
   return Promise.reject(error);
 });
+
+/** POSTs `body` and calls onEvent for every NDJSON line of the response as it arrives (fetch, not axios, which can't stream) */
+async function streamNdjson<T>(path: string, body: unknown, onEvent: (event: T) => void, signal?: AbortSignal): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeader() },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (response.status === 401) clearToken();
+  if (!response.ok || !response.body) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const data = await response.json();
+      if (typeof data?.detail === 'string') detail = data.detail;
+    } catch {
+      // body was not JSON
+    }
+    throw new ApiError(detail, response.status);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const emit = (line: string) => {
+    if (line.trim()) onEvent(JSON.parse(line) as T);
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? ''; // keep the incomplete last line for the next chunk
+    lines.forEach(emit);
+  }
+  emit(buffer + decoder.decode());
+}
 
 export const api = {
   /** Exchanges email + password for a JWT (OAuth2 password form: the email goes in `username`) */
@@ -111,53 +157,78 @@ export const api = {
     onEvent: (event: QueryStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
-    const response = await fetch(`${API_BASE_URL}/query/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeader() },
-      body: JSON.stringify(request),
-      signal,
-    });
-
-    if (response.status === 401) clearToken();
-    if (!response.ok || !response.body) {
-      let detail = `HTTP ${response.status}`;
-      try {
-        const data = await response.json();
-        if (typeof data?.detail === 'string') detail = data.detail;
-      } catch {
-        // body was not JSON
-      }
-      throw new ApiError(detail, response.status);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    const emit = (line: string) => {
-      if (line.trim()) onEvent(JSON.parse(line) as QueryStreamEvent);
-    };
-
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? ''; // keep the incomplete last line for the next chunk
-      lines.forEach(emit);
-    }
-    emit(buffer + decoder.decode());
+    await streamNdjson('/query/stream', request, onEvent, signal);
   },
 
-  /** The logged-in user's conversation, oldest first */
-  async getChatHistory(): Promise<ChatHistoryResponse> {
-    const response = await apiClient.get<ChatHistoryResponse>('/query/session');
+  /** The user's chats, most recently used first */
+  async getSessions(): Promise<ChatSession[]> {
+    const response = await apiClient.get<ChatSessionListResponse>('/sessions');
+    return response.data.sessions;
+  },
+
+  /** A new, empty chat (named after its first question unless a title is given) */
+  async createSession(title?: string, documentIds?: number[]): Promise<ChatSession> {
+    const response = await apiClient.post<ChatSession>('/sessions', {
+      title: title || undefined,
+      document_ids: documentIds && documentIds.length > 0 ? documentIds : undefined,
+    });
     return response.data;
   },
 
-  /** Clears the logged-in user's chat history on the server */
-  async resetSession(): Promise<void> {
-    await apiClient.delete('/query/session');
+  /** Sets the documents one chat searches in; null or an empty list = all documents */
+  async setSessionScope(sessionId: number, documentIds: number[] | null): Promise<void> {
+    await apiClient.put(`/sessions/${sessionId}/scope`, { document_ids: documentIds });
+  },
+
+  /** The messages of one chat, oldest first; 404 if it doesn't exist or isn't the user's */
+  async getChatHistory(sessionId: number): Promise<ChatHistoryResponse> {
+    const response = await apiClient.get<ChatHistoryResponse>(`/sessions/${sessionId}/messages`);
+    return response.data;
+  },
+
+  async renameSession(sessionId: number, title: string): Promise<ChatSession> {
+    const response = await apiClient.patch<ChatSession>(`/sessions/${sessionId}`, { title });
+    return response.data;
+  },
+
+  /** Deletes a chat with its messages; the documents are not touched */
+  async deleteSession(sessionId: number): Promise<void> {
+    await apiClient.delete(`/sessions/${sessionId}`);
+  },
+
+  /** Deletes all of the user's chats; the documents stay */
+  async deleteAllSessions(): Promise<void> {
+    await apiClient.delete('/sessions');
+  },
+
+  async getSettings(): Promise<UserSettings> {
+    const response = await apiClient.get<UserSettings>('/settings');
+    return response.data;
+  },
+
+  /** Changes only the given settings; 409 if the answer model is not installed */
+  async updateSettings(changes: SettingsUpdate): Promise<UserSettings> {
+    const response = await apiClient.patch<UserSettings>('/settings', changes);
+    return response.data;
+  },
+
+  async getModels(): Promise<ModelsResponse> {
+    const response = await apiClient.get<ModelsResponse>('/settings/models');
+    return response.data;
+  },
+
+  /** Installs a model in Ollama; calls onEvent with the download progress until it ends */
+  async pullModel(name: string, onEvent: (event: PullEvent) => void, signal?: AbortSignal): Promise<void> {
+    await streamNdjson<PullEvent>('/settings/models/pull', { name }, onEvent, signal);
+  },
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    await apiClient.post('/auth/change-password', { current_password: currentPassword, new_password: newPassword });
+  },
+
+  /** Deletes the account with its documents, chats and settings */
+  async deleteAccount(password: string): Promise<void> {
+    await apiClient.post('/auth/delete-account', { password });
   },
 
   async checkHealth(): Promise<{ status: string; app: string }> {

@@ -11,9 +11,9 @@ from llama_index.core.base.embeddings.base import BaseEmbedding
 from llama_index.llms.ollama import Ollama
 
 from app.dependencies import DatabasePool, get_db_pool, get_embed_model, get_llm_client, get_reranker
-from app.schemas.query import ChatHistoryMessage, ChatHistoryResponse, QueryRequest, QueryResponse
+from app.schemas.query import QueryRequest, QueryResponse
 from app.security import get_current_user_id
-from app.services import chat_history
+from app.services import chat_history, llm_models, user_settings
 from app.services.chat_service import PgVectorRetriever, build_chat_engine, node_to_source
 from app.services.retriever import VectorRetrieverService
 
@@ -21,7 +21,10 @@ logger = logging.getLogger("rag.query")
 
 router = APIRouter(prefix="/query", tags=["Query"])
 
-BUSY_RESPONSE = {409: {"description": "An answer for this account is still being generated (e.g. in another tab)"}}
+BUSY_RESPONSE = {
+    404: {"description": "No such chat (or it belongs to another account)"},
+    409: {"description": "An answer for this account is still being generated (e.g. in another tab or chat)"},
+}
 
 
 def get_condense_llm(request: Request) -> Ollama:
@@ -29,11 +32,14 @@ def get_condense_llm(request: Request) -> Ollama:
 
 
 def _start_turn(request: QueryRequest, user_id: int, db_pool: DatabasePool) -> chat_history.Turn:
-    """Saves the question and reserves the answer; the chat session is the account from the JWT."""
+    """Saves the question and reserves the answer in the requested chat, which must belong to the account."""
     try:
         return chat_history.start_turn(
-            db_pool, user_id, request.question, request.document_ids, regenerate=request.regenerate
+            db_pool, user_id, request.session_id, request.question, request.document_ids,
+            regenerate=request.regenerate,
         )
+    except chat_history.SessionNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found.")
     except chat_history.ChatBusyError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -43,12 +49,17 @@ def _start_turn(request: QueryRequest, user_id: int, db_pool: DatabasePool) -> c
 
 def _make_engine(request: QueryRequest, user_id: int, turn: chat_history.Turn, db_pool, embed_model, llm, condense_llm,
                  reranker=None):
+    """The chat engine for this question, set up with the user's settings (Settings page)."""
+    settings = user_settings.get(db_pool, user_id)
+    if settings.answer_model:
+        # The user picked another installed model; it also rewrites follow-ups, so only one model is loaded
+        llm = condense_llm = llm_models.make_llm(settings.answer_model)
     retriever = PgVectorRetriever(
         VectorRetrieverService(db_pool, embed_model),
         user_id=user_id,
-        top_k=request.top_k,
+        top_k=request.top_k or settings.top_k,
         document_ids=request.document_ids,
-        reranker=reranker,
+        reranker=reranker if settings.rerank_enabled else None,
     )
     return build_chat_engine(
         retriever,
@@ -56,6 +67,7 @@ def _make_engine(request: QueryRequest, user_id: int, turn: chat_history.Turn, d
         turn.history,
         condense_llm=condense_llm,
         document_ids=request.document_ids,
+        system_prompt=settings.system_prompt,
     )
 
 
@@ -113,7 +125,7 @@ def handle_query_stream(
       {"type": "done"}                         at the end
       {"type": "error", "detail": "..."}       if generation fails mid-stream
 
-    The question and the answer are saved in the account's chat history. If the client disconnects
+    The question and the answer are saved in the chat `session_id` of the account. If the client disconnects
     (e.g. the user pressed "Stop"), generation is cancelled and the part sent so far is saved as 'stopped'.
     """
     turn = _start_turn(request, user_id, db_pool)
@@ -163,37 +175,3 @@ def handle_query_stream(
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-
-
-@router.get("/session", response_model=ChatHistoryResponse)
-def get_session(
-        user_id: int = Depends(get_current_user_id),
-        db_pool: DatabasePool = Depends(get_db_pool),
-):
-    """The current user's conversation, oldest first; what the chat page shows in every browser."""
-    messages = chat_history.get_messages(db_pool, user_id)
-    return ChatHistoryResponse(
-        messages=[
-            ChatHistoryMessage(
-                id=m.id,
-                role=m.role,
-                content=m.content,
-                created_at=m.created_at,
-                document_ids=m.scope,
-                target_files=m.target_files,
-                sources=m.sources,
-                status=m.status,
-                error=m.error,
-            )
-            for m in messages
-        ]
-    )
-
-
-@router.delete("/session", status_code=204)
-def reset_session(
-        user_id: int = Depends(get_current_user_id),
-        db_pool: DatabasePool = Depends(get_db_pool),
-):
-    """Deletes the current user's conversation (the "clear chat" button); every open browser sees it empty."""
-    chat_history.clear(db_pool, user_id)

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles } from 'lucide-react';
+import { BookOpen } from 'lucide-react';
 
 /** Centered card shared by the login and register pages */
 export const AuthLayout: React.FC<{ title: string; subtitle: string; children: React.ReactNode }> = ({
@@ -11,7 +11,7 @@ export const AuthLayout: React.FC<{ title: string; subtitle: string; children: R
     <div className="auth-card card">
       <div className="auth-brand">
         <span className="brand-mark">
-          <Sparkles size={18} />
+          <BookOpen size={18} />
         </span>
         <span className="brand-name">RAG Assistant</span>
       </div>
