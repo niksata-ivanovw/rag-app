@@ -1,28 +1,33 @@
 # RAG Assistant — Frontend
 
 The web interface for the [RAG backend](../backend/README.md): upload your documents and ask questions about
-them. Built with **React 19**, **TypeScript** and **Vite**. The interface is in Bulgarian.
+them. Built with **React 19**, **TypeScript** and **Vite**. The interface is in Bulgarian or English.
 
 ---
 
 ## Features
 
-- **Accounts:** register, log in and log out. A new password needs at least 8 characters and at most 72 bytes
-  (about 36 Cyrillic letters).
+- **Home page:** visitors who aren't logged in see what the app does and how to get started.
+- **Accounts:** register, log in, log out, change your password or delete your account. A new password needs at
+  least 8 characters and at most 72 bytes (about 36 Cyrillic letters).
 - **Documents:** upload one `.docx` or `.pdf` at a time (drag and drop or file picker), search your documents
   by name, and delete them after a confirmation.
 - **Clear upload errors:** separate messages for duplicate names and for invalid or damaged files.
-- **Chat:** answers appear as they are generated and are shown as Markdown.
-- **Search scope:** search all your documents or only the ones you select.
+- **Chats:** as many as you like. Answers appear as they are generated and are shown as Markdown. Open, rename
+  and delete chats from the sidebar and the History page.
+- **Free scrolling:** the chat follows a new answer only while you are at the bottom. Scroll up to read, and use
+  the button that appears to jump back.
+- **Search scope:** each chat searches all your documents or only the ones you select.
 - **Sources:** each answer can show the retrieved passages, with file name, section, chunk number and
   similarity score.
 - **Stop and regenerate:** stop an answer while it is being generated, or ask for a new answer to the last
   question.
-- **Saved history:** the conversation is stored on the server, so it is the same in every browser. You can
-  clear it from the chat page.
+- **Statistics:** your usage, questions per day and the MLflow evaluation runs.
+- **Settings:** passages per question, reranking, system prompt, answer model (with installation), theme,
+  language and deleting all chats.
+- **Language:** Bulgarian (default) or English, with the BG / EN switch on the public pages, in the top bar and
+  in Settings. It changes the interface only: answers follow the language of the question.
 - **Status:** the top bar shows whether the backend is reachable.
-
-The **Statistics**, **History** and **Settings** pages are placeholders and don't do anything yet.
 
 ---
 
@@ -72,37 +77,40 @@ The value is read when Vite starts or builds the app. If you host the built file
 
 ```text
 frontend/
-├── public/                  # Favicon
+├── public/                  # Favicons and web app manifest
 ├── src/
 │   ├── main.tsx             # Entry point
 │   ├── App.tsx              # Routes and the layout behind login
 │   ├── index.css            # Styles
+│   ├── theme.ts             # Light and dark theme
 │   ├── api/
 │   │   ├── client.ts        # Backend requests, including answer streaming
 │   │   └── authToken.ts     # Saving and expiry of the login token
 │   ├── context/
 │   │   ├── AuthContext.tsx  # Login state
-│   │   └── RagContext.tsx   # Documents, search scope and chat
-│   ├── pages/               # Chat, Documents, Login, Register and the placeholders
-│   ├── components/          # Sidebar, top bar, chat, upload and document components
+│   │   └── RagContext.tsx   # Documents, search scope and chats
+│   ├── i18n/                # Interface text: bg.ts, en.ts and the language choice
+│   ├── pages/               # Home, Login, Register, Chat, Documents, Statistics, History, Settings
+│   ├── components/          # Sidebar, top bar, chat, upload, document and model components
 │   └── types/               # Shared TypeScript types
 ├── index.html
 └── vite.config.ts           # Development server and /api proxy
 ```
 
+To change or add interface text, edit `src/i18n/bg.ts` and `src/i18n/en.ts`. The build fails if a key is
+missing from the English file.
+
 ---
 
 ## How it works
 
-- **Routes:** `/login` and `/register` are public. `/chat`, `/documents`, `/statistics`, `/history` and
-  `/settings` need a login. Any other address leads to the chat.
+- **Routes:** `/`, `/login` and `/register` are public. `/chat`, `/chat/:id`, `/documents`, `/statistics`,
+  `/history` and `/settings` need a login. Any other address leads to the chat.
 - **Login token:** kept in `localStorage`, so it survives reloads and is shared between tabs. An expired
   token, or a `401` response to a request that sent it, logs you out.
-- **Streaming:** `fetch` reads the NDJSON stream from `POST /query/stream`. Stop closes the connection, and
-  the backend then stops generating.
+- **Browser preferences:** theme and language are kept in `localStorage`.
+- **Streaming:** `fetch` reads the NDJSON stream from `POST /query/stream`, and new text is drawn at most once
+  per frame. Stop closes the connection, and the backend then stops generating.
 - **Several tabs:** the chat reloads when a tab gets focus again. While another tab is generating an answer,
   it checks for updates every 3 seconds.
-- **Search scope:** your selected documents are remembered in the browser. The chat always retrieves 3
-  chunks per question.
-
-The page loads its font from Google Fonts. Without an internet connection, the browser uses a fallback font.
+- **Search scope:** an existing chat's selection is saved on the server.

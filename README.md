@@ -4,20 +4,26 @@ Ask questions about your own Word and PDF documents and get answers with the pas
 The models run locally with [Ollama](https://ollama.com/), and your documents are stored and processed on
 your own machine in the default setup.
 
-The interface is in Bulgarian. Answers are requested in the language of the question.
+The interface is in Bulgarian or English (Bulgarian by default). Answers are requested in the language of the
+question, whichever interface language you choose.
 
 ---
 
 ## Features
 
-- **Private accounts:** each user has their own documents and conversation.
+- **Private accounts:** each user has their own documents, chats and settings.
 - **DOCX and PDF upload:** files are checked, split into passages and indexed. Scanned PDFs aren't supported,
   because there is no OCR.
 - **Grounded answers:** the model is instructed to answer only from the retrieved passages, and to say when
   the answer isn't there.
 - **Visible sources:** see which passages were retrieved for each answer.
 - **Search scope:** search all documents or just the ones you pick.
-- **Chat controls:** streamed answers, follow-up questions, stop, regenerate and saved history.
+- **Multiple chats:** streamed answers, follow-up questions, stop and regenerate. Chats are saved, can be
+  renamed or deleted, and each has its own search scope.
+- **Settings:** passages per question, reranking, the system prompt and the answer model, which can be
+  installed from the app.
+- **Statistics:** your usage and the latest evaluation scores.
+- **Look:** light and dark theme, Bulgarian and English interface.
 - **Evaluation:** MLflow benchmarks on an English and a Bulgarian question set.
 
 ---
@@ -38,7 +44,7 @@ passage starts with its document title and section, and repeats a little of the 
 
 **When you ask a question**, it turns a follow-up into a standalone question if needed, finds the 8 most similar
 passages among your documents, lets a reranker pick the 4 that best answer the question, and streams an answer
-based on them.
+based on them. You can change the number of passages, the reranker and the model in Settings.
 
 | Layer | Technology |
 |---|---|
@@ -168,7 +174,7 @@ This is set up for **local development**, not for deployment as it is:
 
 - Database and storage passwords are default values written in the code.
 - The API accepts requests from any origin.
-- The Statistics, History and Settings pages are placeholders.
+- Any logged-in user can download a model onto the server, and sees the same evaluation results.
 - Answers can be wrong or incomplete. Check important ones against the sources.
 
 ---
