@@ -1,5 +1,6 @@
 import React from 'react';
-import { BookOpen } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { LogoWordmark } from '../components/Logo';
 
 /** Centered card shared by the login and register pages */
 export const AuthLayout: React.FC<{ title: string; subtitle: string; children: React.ReactNode }> = ({
@@ -10,10 +11,9 @@ export const AuthLayout: React.FC<{ title: string; subtitle: string; children: R
   <div className="auth-page">
     <div className="auth-card card">
       <div className="auth-brand">
-        <span className="brand-mark">
-          <BookOpen size={18} />
-        </span>
-        <span className="brand-name">RAG Assistant</span>
+        <Link to="/" aria-label="Scrinium, начало">
+          <LogoWordmark className="auth-wordmark" />
+        </Link>
       </div>
       <h1 className="auth-title">{title}</h1>
       <p className="auth-subtitle">{subtitle}</p>

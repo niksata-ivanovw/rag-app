@@ -1,5 +1,5 @@
 /* ==========================================================================
-   RAG Assistant — light chatbot UI
+   Scrinium — paper and forest green UI
    All colors live here as tokens; tweak these to match the reference design.
    ========================================================================== */
 
@@ -194,20 +194,17 @@ p {
   gap: 10px;
 }
 
-.brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: var(--accent-ink);
+/* Scrinium logo (components/Logo.tsx): colours come from --text and --accent */
+.brand-wordmark {
+  display: block;
+  height: 30px;
+  width: auto;
 }
 
-.brand-name {
-  font-weight: 700;
-  font-size: 17px;
-  letter-spacing: -0.01em;
+.brand-monogram {
+  display: none;
+  height: 32px;
+  width: auto;
 }
 
 .sidebar-nav {
@@ -635,12 +632,18 @@ p {
 }
 
 .avatar-ai {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.avatar-logo {
+  width: 22px;
+  height: 22px;
 }
 
 .msg-error .avatar-ai {
   background: var(--bad);
+  color: var(--accent-ink);
 }
 
 .pulse {
@@ -1687,7 +1690,14 @@ p {
     padding: 0 0 20px;
   }
 
-  .brand-name,
+  .brand-wordmark {
+    display: none;
+  }
+
+  .brand-monogram {
+    display: block;
+  }
+
   .nav-label,
   .nav-count,
   .chat-list {
@@ -1770,8 +1780,13 @@ p {
 .auth-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
   margin-bottom: 28px;
+}
+
+.auth-wordmark {
+  display: block;
+  height: 36px;
+  width: auto;
 }
 
 .auth-title {
@@ -2207,4 +2222,115 @@ p {
   .range-control {
     width: 100%;
   }
+}
+
+/* ---------- Statistics page ---------- */
+.section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: -6px;
+}
+
+.stat-hint {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+
+.delta { color: var(--text-3); }
+.delta-up { color: var(--ok-ink); }
+.delta-down { color: var(--bad-ink); }
+
+.day-chart {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  height: 180px;
+}
+
+.day-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+
+.day-col:hover { background: var(--surface-2); }
+
+.day-tip {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  visibility: hidden;
+}
+
+.day-col:hover .day-tip { visibility: visible; }
+
+.day-track {
+  flex: 1;
+  width: 60%;
+  max-width: 28px;
+  display: flex;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--border);
+}
+
+.day-bar {
+  width: 100%;
+  min-height: 0;
+  background: var(--accent);
+  border-radius: 4px 4px 0 0;
+}
+
+.day-label {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.table-wrap { overflow-x: auto; }
+
+.stats-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.stats-table th {
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.stats-table td {
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.stats-table tbody tr:hover { background: var(--surface-2); }
+.stats-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.stats-table .nowrap { white-space: nowrap; }
+.stats-table .row-latest td { background: var(--accent-soft); }
+
+.run-link { font-weight: 600; }
+.run-link:hover { color: var(--accent-text); text-decoration: underline; }
+.run-tag { margin-left: 8px; }
+
+.run-meta {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 2px;
 }

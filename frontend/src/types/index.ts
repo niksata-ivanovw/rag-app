@@ -172,3 +172,48 @@ export interface PullEvent {
   completed?: number;
   error?: string;
 }
+
+/** GET /statistics: the user's own records from the database */
+export interface UsageStats {
+  documents: number;
+  indexed_documents: number;
+  chunks: number;
+  storage_bytes: number;
+  chats: number;
+  questions: number;
+  /** assistant answers by status: complete | stopped | error | generating */
+  answers_by_status: Record<string, number>;
+  avg_answer_seconds: number | null;
+  last_question_at: string | null;
+  questions_per_day: { day: string; count: number }[];
+}
+
+/** One MLflow evaluation run (evaluation/run_baseline.py) */
+export interface EvalRun {
+  run_id: string;
+  name: string;
+  status: string;
+  /** false when answers or scores are missing: don't trust its means */
+  complete: boolean;
+  start_time: string;
+  duration_seconds: number | null;
+  metrics: Record<string, number>;
+  params: Record<string, string>;
+  url: string;
+}
+
+export interface EvalStats {
+  available: boolean;
+  tracking_uri: string;
+  experiment: string;
+  ui_url: string;
+  error: string | null;
+  experiment_id: string | null;
+  /** newest first */
+  runs: EvalRun[];
+}
+
+export interface StatisticsResponse {
+  usage: UsageStats;
+  evaluation: EvalStats;
+}

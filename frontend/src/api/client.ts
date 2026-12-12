@@ -16,6 +16,7 @@ import type {
   PullEvent,
   AuthUser,
   TokenResponse,
+  StatisticsResponse,
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
@@ -229,6 +230,13 @@ export const api = {
   /** Deletes the account with its documents, chats and settings */
   async deleteAccount(password: string): Promise<void> {
     await apiClient.post('/auth/delete-account', { password });
+  },
+
+  /** The user's usage from the database and the MLflow evaluation runs; days are counted in the browser's time zone */
+  async getStatistics(): Promise<StatisticsResponse> {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const response = await apiClient.get<StatisticsResponse>('/statistics', { params: { tz } });
+    return response.data;
   },
 
   async checkHealth(): Promise<{ status: string; app: string }> {

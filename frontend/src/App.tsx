@@ -13,6 +13,7 @@ import { HistoryPage } from './pages/HistoryPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
+import { HomePage } from './pages/HomePage';
 
 /** The app behind login. Keyed by the token, so switching accounts starts from a clean state. */
 const AppShell: React.FC = () => {
@@ -38,6 +39,7 @@ export const App: React.FC = () => {
       <AuthProvider>
         <Routes>
           <Route element={<PublicOnly />}>
+            <Route path="/" element={<HomePage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
           </Route>
@@ -51,7 +53,6 @@ export const App: React.FC = () => {
               <Route path="/settings" element={<SettingsPage />} />
             </Route>
           </Route>
-          <Route path="/" element={<Navigate to="/chat" replace />} />
           <Route path="*" element={<Navigate to="/chat" replace />} />
         </Routes>
       </AuthProvider>

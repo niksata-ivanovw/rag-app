@@ -1,5 +1,6 @@
 import React from 'react';
-import { User, BookOpen, AlertTriangle, FileText, CircleStop } from 'lucide-react';
+import { User, AlertTriangle, FileText, CircleStop } from 'lucide-react';
+import { LogoMark } from './Logo';
 import type { ChatMessage } from '../types';
 import { SourceCollapsible } from './SourceCollapsible';
 import ReactMarkDown from 'react-markdown';
@@ -17,7 +18,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message }) => 
   return (
     <div className={`msg ${isUser ? 'msg-user' : 'msg-ai'} ${message.error ? 'msg-error' : ''}`}>
       <div className={`msg-avatar ${isUser ? 'avatar-user' : 'avatar-ai'} ${message.streaming ? 'pulse' : ''}`}>
-        {isUser ? <User size={17} /> : message.error ? <AlertTriangle size={17} /> : <BookOpen size={17} />}
+        {isUser ? <User size={17} /> : message.error ? <AlertTriangle size={17} /> : <LogoMark className="avatar-logo" title="" />}
       </div>
 
       <div className="msg-body">

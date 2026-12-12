@@ -1,6 +1,7 @@
 import React from 'react';
 import { NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
-import { BookOpen, LogOut, Plus } from 'lucide-react';
+import { LogOut, Plus } from 'lucide-react';
+import { LogoMark, LogoWordmark } from './Logo';
 import { useRag } from '../context/useRag';
 import { useAuth } from '../context/useAuth';
 import { NAV_ITEMS } from './navItems';
@@ -23,10 +24,8 @@ export const Sidebar: React.FC = () => {
     <aside className="sidebar">
       <div className="sidebar-head">
         <Link to="/chat" className="brand">
-          <span className="brand-mark">
-            <BookOpen size={18} />
-          </span>
-          <span className="brand-name">Scrinium</span>
+          <LogoWordmark className="brand-wordmark" />
+          <LogoMark className="brand-monogram" />
         </Link>
       </div>
 
