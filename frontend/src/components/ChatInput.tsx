@@ -1,8 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { SendHorizontal, Square } from 'lucide-react';
 import { useRag } from '../context/useRag';
+import { useT } from '../i18n';
 
 export const ChatInput: React.FC = () => {
+  const t = useT();
   const { sendMessage, isQuerying, selectedDocuments, stopGeneration } = useRag();
   const [input, setInput] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -40,10 +42,10 @@ export const ChatInput: React.FC = () => {
         onKeyDown={handleKeyDown}
         placeholder={
           selectedDocuments.length === 1
-            ? `Въпрос към „${selectedDocuments[0].filename}“…`
+            ? t.input.askOne(selectedDocuments[0].filename)
             : selectedDocuments.length > 1
-              ? `Въпрос към ${selectedDocuments.length} избрани документа…`
-              : 'Въпрос към документите…'
+              ? t.input.askSelected(selectedDocuments.length)
+              : t.input.askAll
         }
         rows={1}
         disabled={isQuerying}
@@ -54,8 +56,8 @@ export const ChatInput: React.FC = () => {
           type="button"
           onClick={stopGeneration}
           className="composer-send composer-stop"
-          title="Спри генерирането"
-          aria-label="Спри генерирането"
+          title={t.input.stop}
+          aria-label={t.input.stop}
         >
           <Square size={15} fill="currentColor" />
         </button>
@@ -64,8 +66,8 @@ export const ChatInput: React.FC = () => {
           type="submit"
           disabled={!input.trim()}
           className="composer-send"
-          title="Изпрати (Enter)"
-          aria-label="Изпрати"
+          title={t.input.sendTitle}
+          aria-label={t.input.send}
         >
           <SendHorizontal size={18} />
         </button>

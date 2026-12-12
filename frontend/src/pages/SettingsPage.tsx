@@ -9,6 +9,8 @@ import { ModelPicker } from '../components/ModelPicker';
 import { getTheme, setTheme, type Theme } from '../theme';
 import { passwordProblem } from './authErrors';
 import type { ModelsResponse, UserSettings } from '../types';
+import { tr, useT } from '../i18n';
+import { LanguageSwitch } from '../components/LanguageSwitch';
 
 const PROMPT_MAX = 4000;
 
@@ -46,6 +48,7 @@ const Switch: React.FC<{ checked: boolean; onChange: (value: boolean) => void; d
 );
 
 export const SettingsPage: React.FC = () => {
+  const t = useT();
   const { user, logout } = useAuth();
   const { sessions, deleteAllChats } = useRag();
 
@@ -120,14 +123,14 @@ export const SettingsPage: React.FC = () => {
       const updated = await api.updateSettings(changes);
       setSaved(updated);
       setDraft(toDraft(updated));
-      setSaveNotice({ ok: true, text: 'Запазено. Важи от следващия въпрос.' });
+      setSaveNotice({ ok: true, text: tr().settings.saved });
     } catch (err) {
       const conflict = axios.isAxiosError(err) && err.response?.status === 409;
       setSaveNotice({
         ok: false,
         text: conflict
-          ? 'Избраният модел не е инсталиран. Инсталирайте го и опитайте пак.'
-          : (detailOf(err) ?? 'Настройките не можаха да се запазят.'),
+          ? tr().settings.modelMissing
+          : (detailOf(err) ?? tr().settings.saveFailed),
       });
       if (conflict) loadModels();
     } finally {
@@ -152,17 +155,17 @@ export const SettingsPage: React.FC = () => {
     setPasswordNotice(null);
     const problem = passwordProblem(newPassword);
     if (problem) return setPasswordNotice({ ok: false, text: problem });
-    if (newPassword !== repeatPassword) return setPasswordNotice({ ok: false, text: 'Паролите не съвпадат.' });
+    if (newPassword !== repeatPassword) return setPasswordNotice({ ok: false, text: tr().auth.mismatch });
     setChangingPassword(true);
     try {
       await api.changePassword(currentPassword, newPassword);
       setCurrentPassword('');
       setNewPassword('');
       setRepeatPassword('');
-      setPasswordNotice({ ok: true, text: 'Паролата е сменена.' });
+      setPasswordNotice({ ok: true, text: tr().settings.passwordChanged });
     } catch (err) {
       const wrong = axios.isAxiosError(err) && err.response?.status === 400;
-      setPasswordNotice({ ok: false, text: wrong ? 'Текущата парола е грешна.' : 'Паролата не можа да се смени. Опитайте пак.' });
+      setPasswordNotice({ ok: false, text: wrong ? tr().settings.wrongCurrent : tr().settings.passwordFailed });
     } finally {
       setChangingPassword(false);
     }
@@ -177,7 +180,7 @@ export const SettingsPage: React.FC = () => {
       logout(); // the route guard sends the user to the login page
     } catch (err) {
       const wrong = axios.isAxiosError(err) && err.response?.status === 400;
-      setDeleteError(wrong ? 'Паролата е грешна.' : 'Акаунтът не можа да се изтрие. Опитайте пак.');
+      setDeleteError(wrong ? tr().settings.wrongPassword : tr().settings.deleteFailed);
       setDeletingAccount(false);
     }
   };
@@ -190,25 +193,25 @@ export const SettingsPage: React.FC = () => {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2 className="card-title">Търсене и отговори</h2>
-            <p className="card-desc">Важат за вашия акаунт и за всичките ви чатове.</p>
+            <h2 className="card-title">{t.settings.searchTitle}</h2>
+            <p className="card-desc">{t.settings.searchDesc}</p>
           </div>
         </div>
 
         {loadFailed && (
           <div className="upload-status-banner error" role="alert">
-            <span className="status-content">Настройките не можаха да се заредят. Проверете връзката със сървъра.</span>
+            <span className="status-content">{t.settings.loadFailed}</span>
           </div>
         )}
-        {!draft && !loadFailed && <p className="setting-desc">Зареждане…</p>}
+        {!draft && !loadFailed && <p className="setting-desc">{t.settings.loading}</p>}
 
         {saved && draft && (
           <>
             <div className="setting-row">
               <div className="setting-text">
-                <div className="setting-name">Откъси за всеки въпрос</div>
+                <div className="setting-name">{t.settings.topK}</div>
                 <p className="setting-desc">
-                  Колко откъса от документите получава моделът. Повече откъси дават по-пълен контекст, но и по-бавен и по-размит отговор.
+                  {t.settings.topKDesc}
                 </p>
               </div>
               <div className="setting-control range-control">
@@ -218,7 +221,7 @@ export const SettingsPage: React.FC = () => {
                   max={10}
                   value={draft.top_k}
                   onChange={(e) => change({ top_k: Number(e.target.value) })}
-                  aria-label="Откъси за всеки въпрос"
+                  aria-label={t.settings.topK}
                 />
                 <span className="range-value">{draft.top_k}</span>
               </div>
@@ -226,10 +229,10 @@ export const SettingsPage: React.FC = () => {
 
             <div className="setting-row">
               <div className="setting-text">
-                <div className="setting-name">Преподреждане на откъсите</div>
+                <div className="setting-name">{t.settings.rerank}</div>
                 <p className="setting-desc">
-                  Втори модел подрежда намерените откъси по това колко отговарят на въпроса. Подрежда по-точно, но търсенето става по-бавно и ползва повече памет.
-                  {!saved.rerank_available && ' Сървърът е стартиран без преподреждане (RERANK_ENABLED=0), затова превключвателят няма ефект.'}
+                  {t.settings.rerankDesc}
+                  {!saved.rerank_available && t.settings.rerankOff}
                 </p>
               </div>
               <div className="setting-control">
@@ -237,17 +240,16 @@ export const SettingsPage: React.FC = () => {
                   checked={draft.rerank_enabled && saved.rerank_available}
                   onChange={(value) => change({ rerank_enabled: value })}
                   disabled={!saved.rerank_available}
-                  label="Преподреждане на откъсите"
+                  label={t.settings.rerank}
                 />
               </div>
             </div>
 
             <div className="setting-row stacked">
               <div className="setting-text">
-                <div className="setting-name">Указания към модела (системен промпт)</div>
+                <div className="setting-name">{t.settings.prompt}</div>
                 <p className="setting-desc">
-                  С този текст моделът започва всеки отговор. Променете го, за да смените езика, стила или формата на отговорите.
-                  Правилото да се отговаря само по откъсите от документите е в отделна инструкция, която не се променя оттук.
+                  {t.settings.promptDesc}
                 </p>
               </div>
               <textarea
@@ -256,11 +258,11 @@ export const SettingsPage: React.FC = () => {
                 maxLength={PROMPT_MAX}
                 rows={6}
                 onChange={(e) => change({ system_prompt: e.target.value })}
-                aria-label="Системен промпт"
+                aria-label={t.settings.promptAria}
               />
               <div className="prompt-foot">
                 <span className="form-hint">
-                  {promptIsDefault ? 'Стандартният промпт.' : 'Собствен промпт.'} Остават {promptLeft} символа.
+                  {promptIsDefault ? t.settings.promptDefault : t.settings.promptCustom} {t.settings.charsLeft(promptLeft)}
                 </span>
                 {!promptIsDefault && (
                   <button
@@ -268,7 +270,7 @@ export const SettingsPage: React.FC = () => {
                     className="btn btn-ghost btn-sm"
                     onClick={() => change({ system_prompt: saved.default_system_prompt })}
                   >
-                    Върни стандартния
+                    {t.settings.restoreDefault}
                   </button>
                 )}
               </div>
@@ -276,9 +278,9 @@ export const SettingsPage: React.FC = () => {
 
             <div className="setting-row stacked">
               <div className="setting-text">
-                <div className="setting-name">Модел за отговорите</div>
+                <div className="setting-name">{t.settings.model}</div>
                 <p className="setting-desc">
-                  Работи локално през Ollama. Големите модели изискват повече видеопамет и отговарят по-бавно.
+                  {t.settings.modelDesc}
                 </p>
               </div>
               <ModelPicker
@@ -295,9 +297,9 @@ export const SettingsPage: React.FC = () => {
             <div className="settings-actions">
               <button type="button" className="btn btn-primary" onClick={onSave} disabled={!dirty || saving}>
                 {saving ? <Loader2 size={16} className="spin" /> : <Check size={16} />}
-                <span>Запази</span>
+                <span>{t.settings.save}</span>
               </button>
-              {dirty && !saving && <span className="setting-desc">Има незапазени промени.</span>}
+              {dirty && !saving && <span className="setting-desc">{t.settings.unsaved}</span>}
               {saveNotice && (
                 <span className={`setting-notice ${saveNotice.ok ? 'ok' : 'bad'}`} role="status">
                   {saveNotice.text}
@@ -311,13 +313,13 @@ export const SettingsPage: React.FC = () => {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2 className="card-title">Външен вид</h2>
-            <p className="card-desc">Запазва се само в този браузър.</p>
+            <h2 className="card-title">{t.settings.appearance}</h2>
+            <p className="card-desc">{t.settings.appearanceDesc}</p>
           </div>
         </div>
         <div className="setting-row">
           <div className="setting-text">
-            <div className="setting-name">Тема</div>
+            <div className="setting-name">{t.settings.theme}</div>
           </div>
           <div className="setting-control chip-row">
             {(['light', 'dark'] as Theme[]).map((value) => (
@@ -328,9 +330,17 @@ export const SettingsPage: React.FC = () => {
                 onClick={() => chooseTheme(value)}
                 aria-pressed={theme === value}
               >
-                {value === 'light' ? 'Светла' : 'Тъмна'}
+                {value === 'light' ? t.settings.light : t.settings.dark}
               </button>
             ))}
+          </div>
+        </div>
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-name">{t.common.language}</div>
+          </div>
+          <div className="setting-control">
+            <LanguageSwitch />
           </div>
         </div>
       </section>
@@ -338,18 +348,18 @@ export const SettingsPage: React.FC = () => {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2 className="card-title">Чатове</h2>
-            <p className="card-desc">{sessions.length === 0 ? 'Нямате чатове.' : `Имате ${sessions.length} чата.`}</p>
+            <h2 className="card-title">{t.settings.chats}</h2>
+            <p className="card-desc">{sessions.length === 0 ? t.settings.noChats : t.settings.chatCount(sessions.length)}</p>
           </div>
         </div>
         <div className="setting-row">
           <div className="setting-text">
-            <div className="setting-name">Изтриване на всички чатове</div>
-            <p className="setting-desc">Документите ви не се пипат.</p>
+            <div className="setting-name">{t.settings.deleteAll}</div>
+            <p className="setting-desc">{t.settings.deleteAllNote}</p>
           </div>
           <div className="setting-control">
             <button type="button" className="btn btn-danger btn-sm" onClick={() => setConfirmChats(true)} disabled={sessions.length === 0}>
-              Изтрий чатовете
+              {t.settings.deleteChats}
             </button>
           </div>
         </div>
@@ -358,26 +368,26 @@ export const SettingsPage: React.FC = () => {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2 className="card-title">Акаунт</h2>
+            <h2 className="card-title">{t.settings.account}</h2>
             <p className="card-desc">{user?.email}</p>
           </div>
           <div className="card-actions">
             <button type="button" className="btn btn-outline btn-sm" onClick={logout}>
               <LogOut size={15} />
-              <span>Изход</span>
+              <span>{t.common.logout}</span>
             </button>
           </div>
         </div>
 
         <form className="setting-row stacked" onSubmit={onChangePassword} noValidate>
-          <div className="setting-name">Смяна на паролата</div>
+          <div className="setting-name">{t.settings.changePassword}</div>
           <div className="password-fields">
             <input
               className="form-input"
               type="password"
               autoComplete="current-password"
-              placeholder="Текуща парола"
-              aria-label="Текуща парола"
+              placeholder={t.settings.currentPassword}
+              aria-label={t.settings.currentPassword}
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
             />
@@ -385,8 +395,8 @@ export const SettingsPage: React.FC = () => {
               className="form-input"
               type="password"
               autoComplete="new-password"
-              placeholder="Нова парола"
-              aria-label="Нова парола"
+              placeholder={t.settings.newPassword}
+              aria-label={t.settings.newPassword}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
             />
@@ -394,8 +404,8 @@ export const SettingsPage: React.FC = () => {
               className="form-input"
               type="password"
               autoComplete="new-password"
-              placeholder="Повторете новата парола"
-              aria-label="Повторете новата парола"
+              placeholder={t.settings.repeatNewPassword}
+              aria-label={t.settings.repeatNewPassword}
               value={repeatPassword}
               onChange={(e) => setRepeatPassword(e.target.value)}
             />
@@ -407,7 +417,7 @@ export const SettingsPage: React.FC = () => {
               disabled={changingPassword || !currentPassword || !newPassword || !repeatPassword}
             >
               {changingPassword && <Loader2 size={16} className="spin" />}
-              <span>Смени паролата</span>
+              <span>{t.settings.changeButton}</span>
             </button>
             {passwordNotice && (
               <span className={`setting-notice ${passwordNotice.ok ? 'ok' : 'bad'}`} role="status">
@@ -419,15 +429,15 @@ export const SettingsPage: React.FC = () => {
 
         <div className="setting-row stacked danger-zone">
           <div className="setting-text">
-            <div className="setting-name">Изтриване на акаунта</div>
+            <div className="setting-name">{t.settings.deleteAccount}</div>
             <p className="setting-desc">
-              Изтрива акаунта, всички качени документи (и файловете им), чатовете и настройките. Не може да се върне.
+              {t.settings.deleteAccountDesc}
             </p>
           </div>
           {!confirmingAccountDelete ? (
             <div>
               <button type="button" className="btn btn-danger btn-sm" onClick={() => setConfirmingAccountDelete(true)}>
-                Изтрий акаунта
+                {t.settings.deleteAccountButton}
               </button>
             </div>
           ) : (
@@ -436,15 +446,15 @@ export const SettingsPage: React.FC = () => {
                 className="form-input"
                 type="password"
                 autoComplete="current-password"
-                placeholder="Въведете паролата си, за да потвърдите"
-                aria-label="Парола за потвърждение"
+                placeholder={t.settings.confirmPlaceholder}
+                aria-label={t.settings.confirmAria}
                 value={deletePassword}
                 onChange={(e) => setDeletePassword(e.target.value)}
                 autoFocus
               />
               <button type="submit" className="btn btn-danger" disabled={!deletePassword || deletingAccount}>
                 {deletingAccount && <Loader2 size={16} className="spin" />}
-                <span>Изтрий окончателно</span>
+                <span>{t.settings.deleteForever}</span>
               </button>
               <button
                 type="button"
@@ -456,7 +466,7 @@ export const SettingsPage: React.FC = () => {
                 }}
                 disabled={deletingAccount}
               >
-                Отказ
+                {t.common.cancel}
               </button>
               {deleteError && <span className="setting-notice bad" role="alert">{deleteError}</span>}
             </form>
@@ -466,11 +476,11 @@ export const SettingsPage: React.FC = () => {
 
       <ConfirmModal
         isOpen={confirmChats}
-        title="Изтриване на всички чатове"
-        filename={`${sessions.length} чата`}
-        message="Сигурни ли сте, че искате да изтриете всичките си чатове? Всички съобщения в тях ще бъдат изтрити."
-        callout="Документите ви не се променят."
-        confirmLabel="Изтрий чатовете"
+        title={t.settings.deleteAllTitle}
+        filename={t.settings.chatsName(sessions.length)}
+        message={t.settings.deleteAllMessage}
+        callout={t.settings.deleteAllCallout}
+        confirmLabel={t.settings.deleteChats}
         isDeleting={deletingChats}
         onConfirm={confirmDeleteChats}
         onCancel={() => setConfirmChats(false)}

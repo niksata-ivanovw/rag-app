@@ -5,12 +5,15 @@ import type { ChatMessage } from '../types';
 import { SourceCollapsible } from './SourceCollapsible';
 import ReactMarkDown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { useT } from '../i18n';
 
 interface ChatMessageItemProps {
   message: ChatMessage;
 }
 
-export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message }) => {
+/** Memoized: while an answer streams, only the message that changes re-renders (and re-parses its markdown). */
+export const ChatMessageItem = React.memo(function ChatMessageItem({ message }: ChatMessageItemProps) {
+  const t = useT();
   const isUser = message.role === 'user';
   const waitingForFirstToken = message.streaming && !message.content;
   const scope = message.targetFiles ?? [];
@@ -23,18 +26,18 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message }) => 
 
       <div className="msg-body">
         <div className="msg-meta">
-          <span className="msg-author">{isUser ? 'Вие' : 'Асистент'}</span>
-          <span className="msg-time">{waitingForFirstToken ? 'Отговаря…' : message.timestamp}</span>
+          <span className="msg-author">{isUser ? t.message.you : t.message.assistant}</span>
+          <span className="msg-time">{waitingForFirstToken ? t.message.answering : message.timestamp}</span>
           {isUser && scope.length > 0 && (
-            <span className="msg-scope" title={`Търсено в: ${scope.join(', ')}`}>
+            <span className="msg-scope" title={t.message.searchedIn(scope.join(', '))}>
               <FileText size={11} />
-              {scope.length === 1 ? scope[0] : `${scope.length} документа`}
+              {scope.length === 1 ? scope[0] : t.message.documents(scope.length)}
             </span>
           )}
           {message.stopped && (
-            <span className="msg-stopped" title="Генерирането беше спряно от вас">
+            <span className="msg-stopped" title={t.message.stoppedTitle}>
               <CircleStop size={11} />
-              Спряно
+              {t.message.stopped}
             </span>
           )}
         </div>
@@ -48,7 +51,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message }) => 
         ) : (
           <div className="msg-bubble markdown">
             {message.stopped && !message.content ? (
-              <p className="msg-stopped-empty">Генерирането беше спряно преди да започне отговорът.</p>
+              <p className="msg-stopped-empty">{t.message.stoppedEmpty}</p>
             ) : (
               <ReactMarkDown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkDown>
             )}
@@ -62,4 +65,4 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message }) => 
       </div>
     </div>
   );
-};
+});

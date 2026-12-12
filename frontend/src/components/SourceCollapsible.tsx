@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, FileText, Bookmark, Percent } from 'lucide-react';
 import type { ChunkSource } from '../types';
+import { useT } from '../i18n';
 
 interface SourceCollapsibleProps {
   sources: ChunkSource[];
@@ -8,6 +9,7 @@ interface SourceCollapsibleProps {
 
 export const SourceCollapsible: React.FC<SourceCollapsibleProps> = ({ sources }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const t = useT();
 
   if (!sources || sources.length === 0) return null;
 
@@ -22,12 +24,12 @@ export const SourceCollapsible: React.FC<SourceCollapsibleProps> = ({ sources })
         <div className="source-toggle-left">
           <Bookmark size={15} className="source-icon" />
           <span className="source-toggle-text">
-            Използвани източници ({sources.length})
+            {t.sources.used(sources.length)}
           </span>
           {/* Quick preview of filenames when collapsed */}
           {!isOpen && (
             <span className="source-files-summary">
-              {Array.from(new Set(sources.map((s) => s.file_name || 'документ'))).join(', ')}
+              {Array.from(new Set(sources.map((s) => s.file_name || t.sources.document))).join(', ')}
             </span>
           )}
         </div>
@@ -39,7 +41,7 @@ export const SourceCollapsible: React.FC<SourceCollapsibleProps> = ({ sources })
       {isOpen && (
         <div className="source-content-expanded">
           {sources.map((source, idx) => {
-            const fileName = source.file_name || (source.metadata?.file_name as string) || 'Неизвестен файл';
+            const fileName = source.file_name || (source.metadata?.file_name as string) || t.sources.unknownFile;
             const page = source.page ?? (source.metadata?.page as number | undefined);
             const section = source.section || (source.metadata?.section as string | undefined);
             const chunkIdx = source.chunk_index ?? (source.metadata?.chunk_index as number | undefined);
@@ -54,22 +56,22 @@ export const SourceCollapsible: React.FC<SourceCollapsibleProps> = ({ sources })
                       {fileName}
                     </span>
                     {page !== undefined && page !== null && (
-                      <span className="source-tag page-tag">Стр. {page}</span>
+                      <span className="source-tag page-tag">{t.sources.page} {page}</span>
                     )}
                     {chunkIdx !== undefined && chunkIdx !== null && (
-                      <span className="source-tag chunk-tag">Чънк #{chunkIdx}</span>
+                      <span className="source-tag chunk-tag">{t.sources.chunk} #{chunkIdx}</span>
                     )}
                   </div>
 
-                  <div className="source-score-badge" title="Косинусно сходство на вектора с въпроса">
+                  <div className="source-score-badge" title={t.sources.scoreTitle}>
                     <Percent size={11} />
-                    <span>{scorePct}% сходство</span>
+                    <span>{scorePct}% {t.sources.similarity}</span>
                   </div>
                 </div>
 
                 {section && (
                   <div className="source-section-info">
-                    <span className="section-label">Раздел:</span>
+                    <span className="section-label">{t.sources.section}</span>
                     <span className="section-name" title={section}>
                       {section}
                     </span>

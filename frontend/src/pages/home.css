@@ -50,6 +50,7 @@
 
 .home-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   margin-left: auto;
 }
@@ -132,8 +133,8 @@
   }
 }
 
-/* Very narrow phones: no room for "Вход" in the header; the hero still links to it */
-@media (max-width: 370px) {
+/* Phones: no room for "Вход" in the header; the hero still links to it */
+@media (max-width: 440px) {
   .home-actions .btn-ghost {
     display: none;
   }

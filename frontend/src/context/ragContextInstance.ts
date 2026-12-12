@@ -32,7 +32,7 @@ export interface RagContextType {
   messages: ChatMessage[];
   isQuerying: boolean;
   sendMessage: (question: string) => Promise<void>;
-  /** The last question in the chat (null if none); what "Генерирай отново" re-asks */
+  /** The last question in the chat (null if none); what the regenerate button re-asks */
   lastQuestion: string | null;
   regenerateLastAnswer: () => Promise<void>;
   /** Stops the answer that is being streamed (keeps the text received so far) */

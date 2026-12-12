@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Download, Loader2, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { ModelItem, ModelsResponse } from '../types';
+import { tr, useT } from '../i18n';
 
 interface ModelPickerProps {
   models: ModelsResponse | null;
@@ -17,9 +18,10 @@ const formatSize = (bytes: number | null): string =>
 
 /**
  * The models Ollama has, plus suggestions that are not installed. A model is never downloaded on its own:
- * only the "Инсталирай" button starts a download, and only an installed model can be selected.
+ * only the install button starts a download, and only an installed model can be selected.
  */
 export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSelect, onInstalled }) => {
+  const t = useT();
   const [installing, setInstalling] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ label: string; percent: number | null }>({ label: '', percent: null });
   const [error, setError] = useState<string | null>(null);
@@ -36,7 +38,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSe
     setInstalling(wanted);
     setError(null);
     setNotice(null);
-    setProgress({ label: 'Започва изтеглянето…', percent: null });
+    setProgress({ label: t.models.starting, percent: null });
     const controller = new AbortController();
     abortRef.current = controller;
     let failed: string | null = null;
@@ -54,17 +56,17 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSe
         controller.signal
       );
       if (failed) {
-        setError(`Моделът „${wanted}“ не можа да се инсталира: ${failed}`);
+        setError(tr().models.failedWith(wanted, failed));
       } else {
         await onInstalled(wanted);
         setCustomName('');
       }
     } catch (err) {
       if (controller.signal.aborted) {
-        setNotice(`Инсталирането на „${wanted}“ е прекъснато. Каквото е изтеглено, остава и се продължава при следващ опит.`);
+        setNotice(tr().models.aborted(wanted));
       } else {
         console.error('Model install failed:', err);
-        setError(`Моделът „${wanted}“ не можа да се инсталира. Проверете дали Ollama работи.`);
+        setError(tr().models.failed(wanted));
       }
     } finally {
       abortRef.current = null;
@@ -72,7 +74,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSe
     }
   };
 
-  if (!models) return <p className="setting-desc">Зареждане на моделите…</p>;
+  if (!models) return <p className="setting-desc">{t.models.loading}</p>;
 
   // A chosen model that was removed from Ollama meanwhile still shows up, as not installed
   const list: ModelItem[] = models.models.some((m) => m.name === selected)
@@ -86,8 +88,8 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSe
         <div className="model-info">
           <span className="model-name">{m.name}</span>
           <span className="model-meta">
-            {m.name === models.default_model && 'по подразбиране · '}
-            {m.installed ? `инсталиран${m.size_bytes ? ` · ${formatSize(m.size_bytes)}` : ''}` : 'не е инсталиран'}
+            {m.name === models.default_model && t.models.isDefault}
+            {m.installed ? `${t.models.installed}${m.size_bytes ? ` · ${formatSize(m.size_bytes)}` : ''}` : t.models.notInstalled}
           </span>
         </div>
         {m.installed ? (
@@ -98,12 +100,12 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSe
             disabled={Boolean(installing)}
           >
             {selected === m.name && <Check size={15} />}
-            <span>{selected === m.name ? 'Избран' : 'Избери'}</span>
+            <span>{selected === m.name ? t.models.selected : t.models.select}</span>
           </button>
         ) : (
           <button type="button" className="btn btn-outline btn-sm" onClick={() => install(m.name)} disabled={Boolean(installing)}>
             {isInstalling ? <Loader2 size={15} className="spin" /> : <Download size={15} />}
-            <span>{isInstalling ? 'Инсталира се…' : 'Инсталирай'}</span>
+            <span>{isInstalling ? t.models.installing : t.models.install}</span>
           </button>
         )}
       </li>
@@ -115,7 +117,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSe
       {!models.ollama_online && (
         <div className="upload-status-banner warning" role="alert">
           <span className="status-content">
-            Ollama не отговаря. Стартирайте го, за да виждате и инсталирате модели.
+            {t.models.ollamaDown}
           </span>
         </div>
       )}
@@ -133,11 +135,11 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSe
           <div className="model-progress-foot">
             <span className="setting-desc">
               {installing}: {progress.label}
-              {progress.percent !== null && ` · ${progress.percent}%`}. Не напускайте страницата, докато тече.
+              {progress.percent !== null && ` · ${progress.percent}%`}. {t.models.stayOnPage}
             </span>
             <button type="button" className="btn btn-outline btn-sm" onClick={() => abortRef.current?.abort()}>
               <X size={15} />
-              <span>Прекрати</span>
+              <span>{t.models.abort}</span>
             </button>
           </div>
         </div>
@@ -150,8 +152,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSe
       )}
 
       <p className="setting-desc">
-        Моделите не се теглят сами. Всеки е няколко гигабайта и изтеглянето може да отнеме минути, затова един модел
-        може да бъде избран едва след като го инсталирате.
+        {t.models.sizeNote}
       </p>
       <form
         className="model-custom"
@@ -164,13 +165,13 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ models, selected, onSe
           className="form-input"
           value={customName}
           onChange={(e) => setCustomName(e.target.value)}
-          placeholder="Друг модел от Ollama, напр. llama3.1:8b"
-          aria-label="Име на модел от Ollama"
+          placeholder={t.models.customPlaceholder}
+          aria-label={t.models.customAria}
           disabled={Boolean(installing)}
         />
         <button type="submit" className="btn btn-outline" disabled={!customName.trim() || Boolean(installing)}>
           <Download size={16} />
-          <span>Инсталирай</span>
+          <span>{t.models.install}</span>
         </button>
       </form>
     </div>

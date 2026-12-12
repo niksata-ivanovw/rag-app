@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
+import { useT } from '../i18n';
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -20,11 +21,12 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   filename,
   message,
   callout,
-  confirmLabel = 'Потвърди изтриването',
+  confirmLabel,
   isDeleting = false,
   onConfirm,
   onCancel,
 }) => {
+  const t = useT();
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -80,7 +82,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             className="modal-close-btn"
             onClick={onCancel}
             disabled={isDeleting}
-            aria-label="Затвори"
+            aria-label={t.common.close}
           >
             <X size={18} />
           </button>
@@ -88,14 +90,12 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
         <div className="modal-body">
           <p className="modal-warning">
-            {message ||
-              'Сигурни ли сте, че искате да изтриете този документ? Файлът и неговите векторни ембединги ще бъде премахнати напълно от MinIO и pgvector.'}
+            {message || t.confirm.defaultMessage}
           </p>
           {callout !== null && (
             <div className="modal-callout">
               <span>
-                {callout ??
-                  'След изтриването, чат асистентът вече няма да има достъп до съдържанието на този документ.'}
+                {callout ?? t.confirm.defaultCallout}
               </span>
             </div>
           )}
@@ -108,7 +108,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             onClick={onCancel}
             disabled={isDeleting}
           >
-            Отказ
+            {t.common.cancel}
           </button>
           <button
             type="button"
@@ -119,12 +119,12 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             {isDeleting ? (
               <>
                 <span className="spinner-sm" />
-                <span>Изтриване...</span>
+                <span>{t.confirm.deleting}</span>
               </>
             ) : (
               <>
                 <Trash2 size={16} />
-                <span>{confirmLabel}</span>
+                <span>{confirmLabel ?? t.confirm.defaultLabel}</span>
               </>
             )}
           </button>

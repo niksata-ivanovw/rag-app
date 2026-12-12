@@ -207,6 +207,9 @@ export interface EvalStats {
   tracking_uri: string;
   experiment: string;
   ui_url: string;
+  /** Why runs are missing; the page words it in the interface language */
+  error_code: 'no_database' | 'no_runs' | 'unavailable' | null;
+  /** Technical detail for 'unavailable' */
   error: string | null;
   experiment_id: string | null;
   /** newest first */

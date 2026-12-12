@@ -2,61 +2,50 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { LogoWordmark } from '../components/Logo';
 import './home.css';
+import { useT } from '../i18n';
+import { LanguageSwitch } from '../components/LanguageSwitch';
 
 /* The public page at "/" for visitors who aren't logged in: what Scrinium is, how it works, and the way in. */
 
-const STEPS = [
-  {
-    title: 'Качете документите си',
-    text: 'Word (.docx) или PDF файлове. Scrinium ги разделя на откъси по заглавия и теми и ги подготвя за търсене.',
-  },
-  {
-    title: 'Задайте въпрос с обикновени думи',
-    text: 'Във всички документи или само в избрани. Не е нужно да знаете точния израз в текста.',
-  },
-  {
-    title: 'Проверете отговора',
-    text: 'Под всеки отговор стоят откъсите, по които е написан, с името на файла и раздела.',
-  },
-];
-
-export const HomePage: React.FC = () => (
+export const HomePage: React.FC = () => {
+  const t = useT();
+  return (
   <div className="home">
     <header className="home-header home-wrap">
-      <Link to="/" aria-label="Scrinium, начало">
+      <Link to="/" aria-label={t.common.homeAria}>
         <LogoWordmark className="home-wordmark" />
       </Link>
       <div className="home-actions">
+        <LanguageSwitch />
         <Link to="/login" className="btn btn-ghost btn-sm">
-          Вход
+          {t.common.login}
         </Link>
         <Link to="/register" className="btn btn-primary btn-sm">
-          Регистрация
+          {t.common.register}
         </Link>
       </div>
     </header>
 
     <main className="home-wrap">
       <section className="home-hero">
-        <h1>Попитайте собствените си документи.</h1>
+        <h1>{t.home.headline}</h1>
         <p className="home-lead">
-          Качете Word и PDF файлове и задайте въпрос с обикновени думи. Scrinium отговаря по написаното в тях и
-          показва откъде е взел отговора. Моделите работят локално, без външна AI услуга.
+          {t.home.lead}
         </p>
         <div className="home-cta">
           <Link to="/register" className="btn btn-primary">
-            Създайте акаунт
+            {t.home.createAccount}
           </Link>
           <Link to="/login" className="home-link">
-            Вече имам акаунт
+            {t.home.haveAccount}
           </Link>
         </div>
       </section>
 
       <section className="home-how" aria-labelledby="home-how-title">
-        <h2 id="home-how-title">Как работи</h2>
+        <h2 id="home-how-title">{t.home.how}</h2>
         <ol className="home-steps">
-          {STEPS.map((step) => (
+          {t.home.steps.map((step) => (
             <li key={step.title}>
               <h3>{step.title}</h3>
               <p>{step.text}</p>
@@ -66,6 +55,7 @@ export const HomePage: React.FC = () => (
       </section>
     </main>
   </div>
-);
+  );
+};
 
 export default HomePage;

@@ -1,8 +1,10 @@
 import React, { useState, useRef } from 'react';
 import { Upload, FileUp, CheckCircle2, AlertCircle, AlertTriangle, X, Loader2 } from 'lucide-react';
 import { useRag } from '../context/useRag';
+import { tr, useT } from '../i18n';
 
 export const UploadSection: React.FC = () => {
+  const t = useT();
   const { uploadDocument } = useRag();
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -31,7 +33,7 @@ export const UploadSection: React.FC = () => {
     if (!isValid) {
       setStatusMessage({
         type: 'error',
-        text: `Невалиден формат. Поддържат се само .pdf и .docx файлове (избран файл: ${file.name}).`,
+        text: tr().upload.badFormat(file.name),
       });
       return false;
     }
@@ -107,13 +109,13 @@ export const UploadSection: React.FC = () => {
         <div className="upload-texts">
           <h4 className="upload-title">
             {isUploading
-              ? `Индексиране на ${selectedFile?.name || 'документ'}...`
-              : 'Качи нов документ (PDF или DOCX)'}
+              ? t.upload.indexing(selectedFile?.name || t.upload.document)
+              : t.upload.title}
           </h4>
           <p className="upload-subtitle">
             {isUploading
-              ? 'Файлът се съхранява в MinIO и векторизира с multilingual-e5-large в pgvector...'
-              : 'Плъзнете файл или кликнете за избор от компютъра'}
+              ? t.upload.processingNote
+              : t.upload.dropHint}
           </p>
         </div>
 
@@ -127,7 +129,7 @@ export const UploadSection: React.FC = () => {
           }}
         >
           <FileUp size={16} />
-          <span>{isUploading ? 'Обработва се...' : 'Избери файл'}</span>
+          <span>{isUploading ? t.upload.processing : t.upload.choose}</span>
         </button>
       </div>
 
@@ -151,7 +153,7 @@ export const UploadSection: React.FC = () => {
             type="button"
             className="status-close-btn"
             onClick={() => setStatusMessage(null)}
-            aria-label="Затвори съобщението"
+            aria-label={t.upload.closeNotice}
           >
             <X size={15} />
           </button>

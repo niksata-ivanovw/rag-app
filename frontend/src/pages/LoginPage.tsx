@@ -4,8 +4,10 @@ import { AlertCircle, Loader2, LogIn } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
 import { AuthLayout } from './AuthLayout';
 import { authErrorMessage } from './authErrors';
+import { useT } from '../i18n';
 
 export const LoginPage: React.FC = () => {
+  const t = useT();
   const { login } = useAuth();
   const location = useLocation();
   const [email, setEmail] = useState('');
@@ -28,10 +30,10 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <AuthLayout title="Вход" subtitle="Влезте в акаунта си, за да видите документите и чата си.">
+    <AuthLayout title={t.common.login} subtitle={t.auth.loginSubtitle}>
       <form className="auth-form" onSubmit={onSubmit} noValidate>
         <label className="form-field">
-          <span className="form-label">Имейл</span>
+          <span className="form-label">{t.common.email}</span>
           <input
             className="form-input"
             type="email"
@@ -43,7 +45,7 @@ export const LoginPage: React.FC = () => {
           />
         </label>
         <label className="form-field">
-          <span className="form-label">Парола</span>
+          <span className="form-label">{t.common.password}</span>
           <input
             className="form-input"
             type="password"
@@ -63,14 +65,14 @@ export const LoginPage: React.FC = () => {
 
         <button type="submit" className="btn btn-primary auth-submit" disabled={submitting || !email || !password}>
           {submitting ? <Loader2 size={18} className="spin" /> : <LogIn size={18} />}
-          Вход
+          {t.common.login}
         </button>
       </form>
 
       <p className="auth-switch">
-        Нямате акаунт?{' '}
+        {t.auth.noAccount}{' '}
         <Link to="/register" state={location.state}>
-          Регистрирайте се
+          {t.auth.signUp}
         </Link>
       </p>
     </AuthLayout>

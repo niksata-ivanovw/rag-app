@@ -4,10 +4,12 @@ import { AlertCircle, Loader2, UserPlus } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
 import { AuthLayout } from './AuthLayout';
 import { MIN_PASSWORD_LENGTH, authErrorMessage, passwordProblem } from './authErrors';
+import { tr, useT } from '../i18n';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const RegisterPage: React.FC = () => {
+  const t = useT();
   const { register } = useAuth();
   const location = useLocation();
   const [email, setEmail] = useState('');
@@ -17,10 +19,10 @@ export const RegisterPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   const validate = (): string | null => {
-    if (!EMAIL_PATTERN.test(email.trim())) return 'Въведете валиден имейл адрес.';
+    if (!EMAIL_PATTERN.test(email.trim())) return tr().auth.invalidEmail;
     const problem = passwordProblem(password);
     if (problem) return problem;
-    if (password !== confirm) return 'Паролите не съвпадат.';
+    if (password !== confirm) return tr().auth.mismatch;
     return null;
   };
 
@@ -42,10 +44,10 @@ export const RegisterPage: React.FC = () => {
   };
 
   return (
-    <AuthLayout title="Регистрация" subtitle="Създайте акаунт. Документите и чатът ви са видими само за вас.">
+    <AuthLayout title={t.common.register} subtitle={t.auth.registerSubtitle}>
       <form className="auth-form" onSubmit={onSubmit} noValidate>
         <label className="form-field">
-          <span className="form-label">Имейл</span>
+          <span className="form-label">{t.common.email}</span>
           <input
             className="form-input"
             type="email"
@@ -57,7 +59,7 @@ export const RegisterPage: React.FC = () => {
           />
         </label>
         <label className="form-field">
-          <span className="form-label">Парола</span>
+          <span className="form-label">{t.common.password}</span>
           <input
             className="form-input"
             type="password"
@@ -67,10 +69,10 @@ export const RegisterPage: React.FC = () => {
             minLength={MIN_PASSWORD_LENGTH}
             required
           />
-          <span className="form-hint">Поне {MIN_PASSWORD_LENGTH} символа.</span>
+          <span className="form-hint">{t.auth.minLength(MIN_PASSWORD_LENGTH)}</span>
         </label>
         <label className="form-field">
-          <span className="form-label">Повторете паролата</span>
+          <span className="form-label">{t.auth.repeatPassword}</span>
           <input
             className="form-input"
             type="password"
@@ -94,14 +96,14 @@ export const RegisterPage: React.FC = () => {
           disabled={submitting || !email || !password || !confirm}
         >
           {submitting ? <Loader2 size={18} className="spin" /> : <UserPlus size={18} />}
-          Създай акаунт
+          {t.auth.create}
         </button>
       </form>
 
       <p className="auth-switch">
-        Вече имате акаунт?{' '}
+        {t.auth.haveAccount}{' '}
         <Link to="/login" state={location.state}>
-          Вход
+          {t.common.login}
         </Link>
       </p>
     </AuthLayout>
