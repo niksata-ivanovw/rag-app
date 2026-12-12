@@ -14,9 +14,9 @@ The web interface is in [`../frontend`](../frontend/README.md).
 
 | Part | What it does |
 |---|---|
-| **Accounts** | Email + password login with JWT access tokens. Each user sees and searches only their own documents and chat. |
+| **Accounts** | Email + password login with JWT access tokens. Each user sees and searches only their own documents and chats. |
 | **MinIO** | Stores the original files in the `rag-documents` bucket, under a separate path per user. |
-| **PostgreSQL + pgvector** | Stores users, documents, chunks with their embeddings (1024 dimensions) and chat history. |
+| **PostgreSQL + pgvector** | Stores users, documents, chunks with their embeddings (1024 dimensions), chats and settings. |
 | **Parsers** | Turn DOCX and PDF files into paragraphs, headings and table rows. |
 | **Chunking** | Splits at headings first. Long sections are also split where the topic changes, measured with embeddings. Chunks aim for 300–1200 characters. Each chunk starts with a `document title > section` line and repeats up to 15% of the previous chunk of the same section. |
 | **Retrieval** | Exact cosine similarity search over the chunks the user is allowed to search. It fetches 8 candidate chunks. |
@@ -36,7 +36,7 @@ backend/
 │   ├── main.py                  # Entry point: startup and shutdown, CORS, routers, /health
 │   ├── dependencies.py          # Database settings, connection pool, shared dependencies
 │   ├── security.py              # Reads the JWT and loads the current user
-│   ├── routers/                 # auth, documents, upload, query
+│   ├── routers/                 # auth, documents, upload, query, sessions, settings, statistics
 │   ├── schemas/                 # Pydantic request and response models
 │   └── services/
 │       ├── parsers/             # DOCX and PDF parsers
@@ -48,7 +48,11 @@ backend/
 │       ├── retriever.py         # pgvector search
 │       ├── reranker.py          # Cross-encoder reranking of the retrieved chunks
 │       ├── chat_service.py      # LlamaIndex chat engine and prompts
-│       ├── chat_history.py      # Saved conversation, one per user
+│       ├── chat_history.py      # Saved chats and their messages
+│       ├── user_settings.py     # Per-account settings
+│       ├── llm_models.py        # Ollama models: list, install, use
+│       ├── usage_stats.py       # Per-account counts for the Statistics page
+│       ├── mlflow_stats.py      # Evaluation runs for the Statistics page
 │       ├── auth_service.py      # bcrypt password hashing and JWTs
 │       └── storage_service.py   # MinIO operations
 ├── evaluation/                  # MLflow evaluation of the RAG (not part of the API)
@@ -232,6 +236,7 @@ Everything else needs the header `Authorization: Bearer <token>`.
 | `DELETE /sessions/{id}` | Delete a chat with its messages. Your documents are not touched. |
 | `POST /query` | Ask a question in a chat (`session_id` in the body) and get the whole answer at once. |
 | `POST /query/stream` | Same, but receive the answer as it is generated. |
+| `GET /statistics` | Your usage and the evaluation runs. `tz` (for example `Europe/Sofia`) sets the time zone of the per-day counts. |
 
 ### Log in
 
@@ -275,7 +280,7 @@ as `uploaded_only` instead of `indexed`.
 | Field | Default | Meaning |
 |---|---|---|
 | `question` | required | At least 2 characters. |
-| `top_k` | `4` | Number of chunks the model gets (1–10). With the reranker on, the search fetches 8 (or `top_k`, if larger) and the reranker keeps the best `top_k`. |
+| `top_k` | your setting (`4`) | Number of chunks the model gets (1–10). With the reranker on, the search fetches 8 (or `top_k`, if larger) and the reranker keeps the best `top_k`. |
 | `document_ids` | all documents | Search only these documents (ids from `GET /documents`, at most 200). |
 | `regenerate` | `false` | Replace the answer to the last question. Send the same question again. |
 
@@ -325,6 +330,23 @@ Models are never downloaded on their own. `qwen3.5:9b` is the default; any other
 with `POST /settings/models/pull` (the Settings page does this) and can be chosen only after that. The pull
 needs Ollama to be running; set `OLLAMA_URL` if it is not on `localhost:11434`. Any logged-in user can start a download
 on the machine that runs the server.
+
+### Statistics
+
+`GET /statistics` returns two things:
+
+- **Usage**, counted from the database for your account only: documents, chunks, storage, chats, questions,
+  answers by status, average answer time and questions per day for the last 14 days.
+- **Evaluation runs** from MLflow, the same for every user. See [Evaluation with MLflow](#evaluation-with-mlflow).
+
+The runs are read straight from the MLflow store, so `mlflow ui` doesn't have to be running. It is only needed
+to open a run from the page. If runs can't be shown, `error_code` is `no_database`, `no_runs` or `unavailable`.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MLFLOW_TRACKING_URI` | `sqlite:///` + `evaluation/mlflow.db` | Where the runs are read from. |
+| `STATS_MLFLOW_EXPERIMENT` | `rag-baseline` | The experiment to show. |
+| `MLFLOW_UI_URL` | `http://127.0.0.1:5000` | Address of `mlflow ui`, used for the links. |
 
 ### Chat history
 
