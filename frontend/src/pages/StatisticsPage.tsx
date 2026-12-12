@@ -62,10 +62,10 @@ const StatTiles: React.FC<{ tiles: Tile[] }> = ({ tiles }) => (
 const Delta: React.FC<{ now?: number; before?: number }> = ({ now, before }) => {
   if (now === undefined || before === undefined) return null;
   const d = Math.round((now - before) * 100);
-  if (d === 0) return <span className="delta">без промяна спрямо предишния run</span>;
+  if (d === 0) return <span className="delta" title="Спрямо предишното оценяване">без промяна</span>;
   return (
-    <span className={`delta ${d > 0 ? 'delta-up' : 'delta-down'}`}>
-      {d > 0 ? '▲' : '▼'} {Math.abs(d)} п.п. спрямо предишния run
+    <span className={`delta ${d > 0 ? 'delta-up' : 'delta-down'}`} title="Процентни пунктове спрямо предишното оценяване">
+      {d > 0 ? '▲' : '▼'} {Math.abs(d)} {Math.abs(d) === 1 ? 'пункт' : 'пункта'}
     </span>
   );
 };
@@ -139,7 +139,7 @@ export const StatisticsPage: React.FC = () => {
       icon: FileText,
       label: 'Документи',
       value: usage.documents,
-      hint: `${usage.indexed_documents} индексирани · ${formatBytes(usage.storage_bytes)}`,
+      hint: `${formatBytes(usage.storage_bytes)}`,
     },
     { icon: Layers, label: 'Векторизирани чънка', value: usage.chunks },
     { icon: MessagesSquare, label: 'Чатове', value: usage.chats },
@@ -153,11 +153,8 @@ export const StatisticsPage: React.FC = () => {
 
   return (
     <div className="docs-page">
-      <div className="section-head">
-        <div>
-          <h2 className="card-title">Вашето използване</h2>
-          <p className="card-desc">От базата данни, само вашите документи и чатове</p>
-        </div>
+      <div className="section-head section-head-center">
+        <h2 className="card-title">Вашето използване</h2>
         <button type="button" className="btn btn-outline" onClick={load} disabled={loading}>
           <RefreshCw size={16} className={loading ? 'spin' : ''} />
           <span>Обнови</span>
