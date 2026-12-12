@@ -13,8 +13,12 @@ class ChunkSource(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 class QueryRequest(BaseModel):
+    session_id: int = Field(..., description="Чатът, към който принадлежи въпросът (от POST /sessions или GET /sessions)")
     question: str = Field(..., min_length=2, example="Колко точки получава човекът на позиция 4?")
-    top_k: int = Field(default=4, ge=1, le=10, description="Брой откъси, които получава моделът (след преподреждането)")
+    top_k: Optional[int] = Field(
+        default=None, ge=1, le=10,
+        description="Брой откъси, които получава моделът (след преподреждането). Без стойност: от настройките на потребителя",
+    )
     document_ids: Optional[List[int]] = Field(
         default=None,
         max_length=200,
@@ -46,6 +50,39 @@ class ChatHistoryMessage(BaseModel):
 
 class ChatHistoryResponse(BaseModel):
     messages: List[ChatHistoryMessage]
+
+
+class ChatSessionItem(BaseModel):
+    id: int
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    document_ids: Optional[List[int]] = Field(default=None, description="Документите, в които търси чатът; null = всички")
+    message_count: int = 0
+
+
+class ChatSessionListResponse(BaseModel):
+    sessions: List[ChatSessionItem]
+
+
+class ChatSessionCreate(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=200, description="По избор; иначе чатът се кръщава по първия въпрос")
+    document_ids: Optional[List[int]] = Field(default=None, max_length=200, description="Обхват на чата; null = всички документи")
+
+
+class ChatSessionScope(BaseModel):
+    document_ids: Optional[List[int]] = Field(default=None, max_length=200, description="null или празен списък = всички документи")
+
+
+class ChatSessionRename(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def _not_blank(cls, title: str) -> str:
+        if not title.strip():
+            raise ValueError("title must not be blank")
+        return title
 
 
 class QueryResponse(BaseModel):

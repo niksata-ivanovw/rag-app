@@ -48,7 +48,10 @@ export interface ChunkSource {
 }
 
 export interface QueryRequest {
+  /** The chat the question belongs to (from POST /sessions or GET /sessions) */
+  session_id: number;
   question: string;
+  /** Omitted: the user's own setting (Settings page) */
   top_k?: number;
   /** Ids from GET /documents to search in; omitted or empty = all documents */
   document_ids?: number[];
@@ -69,7 +72,7 @@ export interface QueryResponse {
   sources: ChunkSource[];
 }
 
-/** One message of the account's chat history, from GET /query/session */
+/** One message of a chat, from GET /sessions/{id}/messages */
 export interface ServerChatMessage {
   id: number;
   role: 'user' | 'assistant';
@@ -85,6 +88,21 @@ export interface ServerChatMessage {
 
 export interface ChatHistoryResponse {
   messages: ServerChatMessage[];
+}
+
+/** One chat of the account, from GET /sessions */
+export interface ChatSession {
+  id: number;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  /** Documents this chat searches in; null = all of the user's documents */
+  document_ids: number[] | null;
+  message_count: number;
+}
+
+export interface ChatSessionListResponse {
+  sessions: ChatSession[];
 }
 
 export interface ChatMessage {
@@ -115,4 +133,42 @@ export interface TokenResponse {
   token_type: string;
   /** seconds until the token expires */
   expires_in: number;
+}
+
+/** GET /settings */
+export interface UserSettings {
+  top_k: number;
+  rerank_enabled: boolean;
+  /** false when the server runs without the reranker, so the switch has no effect */
+  rerank_available: boolean;
+  /** The prompt in use: the user's own, or the default one */
+  system_prompt: string;
+  default_system_prompt: string;
+  /** The model in use: the user's choice, or the server default */
+  answer_model: string;
+  default_answer_model: string;
+}
+
+/** PATCH /settings: only the fields that change */
+export type SettingsUpdate = Partial<Pick<UserSettings, 'top_k' | 'rerank_enabled' | 'system_prompt' | 'answer_model'>>;
+
+export interface ModelItem {
+  name: string;
+  installed: boolean;
+  size_bytes: number | null;
+}
+
+/** GET /settings/models */
+export interface ModelsResponse {
+  ollama_online: boolean;
+  default_model: string;
+  models: ModelItem[];
+}
+
+/** One NDJSON line from POST /settings/models/pull (Ollama's progress) */
+export interface PullEvent {
+  status?: string;
+  total?: number;
+  completed?: number;
+  error?: string;
 }

@@ -6,6 +6,9 @@ interface ConfirmModalProps {
   title: string;
   filename: string;
   message?: string;
+  /** Note under the message; undefined = the one about documents, null = none */
+  callout?: string | null;
+  confirmLabel?: string;
   isDeleting?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -16,6 +19,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   title,
   filename,
   message,
+  callout,
+  confirmLabel = 'Потвърди изтриването',
   isDeleting = false,
   onConfirm,
   onCancel,
@@ -86,11 +91,14 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             {message ||
               'Сигурни ли сте, че искате да изтриете този документ? Файлът и неговите векторни ембединги ще бъде премахнати напълно от MinIO и pgvector.'}
           </p>
-          <div className="modal-callout">
-            <span>
-              След изтриването, чат асистентът вече няма да има достъп до съдържанието на този документ.
-            </span>
-          </div>
+          {callout !== null && (
+            <div className="modal-callout">
+              <span>
+                {callout ??
+                  'След изтриването, чат асистентът вече няма да има достъп до съдържанието на този документ.'}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="modal-footer">
@@ -116,7 +124,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             ) : (
               <>
                 <Trash2 size={16} />
-                <span>Потвърди изтриването</span>
+                <span>{confirmLabel}</span>
               </>
             )}
           </button>
