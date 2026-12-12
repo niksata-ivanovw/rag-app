@@ -145,3 +145,52 @@ def get_user(db_pool: DatabasePool, user_id: int) -> Optional[User]:
             return User(*row) if row else None
     finally:
         db_pool.release_connection(conn)
+
+
+def check_password(db_pool: DatabasePool, user_id: int, password: str) -> bool:
+    """True if `password` is the account's current password."""
+    conn = db_pool.get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT hashed_password FROM users WHERE id = %s", (user_id,))
+            row = cur.fetchone()
+    finally:
+        db_pool.release_connection(conn)
+    if row is None:
+        verify_password(password, _DUMMY_HASH.decode("ascii"))
+        return False
+    return verify_password(password, row[0])
+
+
+def set_password(db_pool: DatabasePool, user_id: int, new_password: str) -> None:
+    hashed = hash_password(new_password)
+    conn = db_pool.get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE users SET hashed_password = %s WHERE id = %s", (hashed, user_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        db_pool.release_connection(conn)
+
+
+def delete_user(db_pool: DatabasePool, user_id: int) -> list:
+    """
+    Deletes the account; its documents, chunks, chats and settings go with it (ON DELETE CASCADE).
+    Returns the MinIO keys of the deleted documents, for the caller to remove the stored files.
+    """
+    conn = db_pool.get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT storage_key FROM documents WHERE user_id = %s", (user_id,))
+            keys = [row[0] for row in cur.fetchall()]
+            cur.execute("DELETE FROM users WHERE id = %s", (user_id,))
+        conn.commit()
+        return keys
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        db_pool.release_connection(conn)

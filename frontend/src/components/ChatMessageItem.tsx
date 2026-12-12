@@ -1,5 +1,5 @@
 import React from 'react';
-import { User, Sparkles, AlertTriangle, FileText, CircleStop } from 'lucide-react';
+import { User, BookOpen, AlertTriangle, FileText, CircleStop } from 'lucide-react';
 import type { ChatMessage } from '../types';
 import { SourceCollapsible } from './SourceCollapsible';
 import ReactMarkDown from 'react-markdown';
@@ -17,13 +17,13 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message }) => 
   return (
     <div className={`msg ${isUser ? 'msg-user' : 'msg-ai'} ${message.error ? 'msg-error' : ''}`}>
       <div className={`msg-avatar ${isUser ? 'avatar-user' : 'avatar-ai'} ${message.streaming ? 'pulse' : ''}`}>
-        {isUser ? <User size={17} /> : message.error ? <AlertTriangle size={17} /> : <Sparkles size={17} />}
+        {isUser ? <User size={17} /> : message.error ? <AlertTriangle size={17} /> : <BookOpen size={17} />}
       </div>
 
       <div className="msg-body">
         <div className="msg-meta">
-          <span className="msg-author">{isUser ? 'Вие' : 'RAG Асистент'}</span>
-          <span className="msg-time">{waitingForFirstToken ? 'Мисли…' : message.timestamp}</span>
+          <span className="msg-author">{isUser ? 'Вие' : 'Асистент'}</span>
+          <span className="msg-time">{waitingForFirstToken ? 'Отговаря…' : message.timestamp}</span>
           {isUser && scope.length > 0 && (
             <span className="msg-scope" title={`Търсено в: ${scope.join(', ')}`}>
               <FileText size={11} />

@@ -44,6 +44,7 @@ export const App: React.FC = () => {
           <Route element={<RequireAuth />}>
             <Route element={<AppShell />}>
               <Route path="/chat" element={<ChatPage />} />
+              <Route path="/chat/:sessionId" element={<ChatPage />} />
               <Route path="/documents" element={<DocumentsPage />} />
               <Route path="/statistics" element={<StatisticsPage />} />
               <Route path="/history" element={<HistoryPage />} />

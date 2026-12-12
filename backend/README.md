@@ -162,7 +162,7 @@ Each file in `migrations/` is applied once. To see what is applied or pending wi
 python scripts/migrate.py --status
 ```
 
-The tables are `users`, `documents`, `document_chunks` and `chat_messages`.
+The tables are `users`, `documents`, `document_chunks`, `chat_sessions`, `chat_messages` and `user_settings`.
 
 > **Upgrading a database from before user accounts:** migration `0002` empties `document_chunks`.
 > Upload the documents again afterwards.
@@ -217,10 +217,21 @@ Everything else needs the header `Authorization: Bearer <token>`.
 | `POST /documents` | Upload and index a `.docx` or `.pdf` (`multipart/form-data`, field `file`). `POST /upload` does the same. |
 | `GET /documents` | List your documents with size, chunk count and status. |
 | `DELETE /documents/{id}` | Delete a document, its chunks and its stored file. |
-| `POST /query` | Ask a question and get the whole answer at once. |
-| `POST /query/stream` | Ask a question and receive the answer as it is generated. |
-| `GET /query/session` | Your saved conversation. |
-| `DELETE /query/session` | Clear your conversation. |
+| `POST /auth/change-password` | Change your password (`current_password`, `new_password`). |
+| `POST /auth/delete-account` | Delete your account with its documents, stored files, chats and settings (body `{"password": "..."}`). |
+| `GET /settings` | Your settings: passages per question, reranker, system prompt, answer model. |
+| `PATCH /settings` | Change some of them. An answer model must be installed (`409` otherwise). |
+| `GET /settings/models` | Installed Ollama models, plus the suggested ones that are not installed yet. |
+| `POST /settings/models/pull` | Install a model; streams Ollama's download progress as NDJSON. |
+| `GET /sessions` | List your chats, most recently used first. |
+| `POST /sessions` | Start a new, empty chat (optional body `{"title": "..."}`). |
+| `GET /sessions/{id}/messages` | The saved messages of one chat. |
+| `PUT /sessions/{id}/scope` | Set the documents this chat searches in (`{"document_ids": [..]}`; `null` = all). |
+| `PATCH /sessions/{id}` | Rename a chat (body `{"title": "..."}`). |
+| `DELETE /sessions` | Delete all your chats. |
+| `DELETE /sessions/{id}` | Delete a chat with its messages. Your documents are not touched. |
+| `POST /query` | Ask a question in a chat (`session_id` in the body) and get the whole answer at once. |
+| `POST /query/stream` | Same, but receive the answer as it is generated. |
 
 ### Log in
 
@@ -302,11 +313,27 @@ Response from `POST /query` (values shortened):
 If the client disconnects (for example, the user presses Stop), generation is cancelled and the part already
 sent is saved with the status `stopped`.
 
+### Settings
+
+Each account has its own settings (migration `0005`): how many passages the model gets per question (1 to 10,
+default 4), whether the reranker is used (only if the server started with it, see `RERANK_ENABLED`), the system
+prompt (the default one from `chat_service.py` until the user edits it; the separate instruction to answer only from
+the retrieved excerpts is not editable) and the model that writes the answers. Embedding models such as `bge-m3`
+are not offered, since they can't write answers.
+
+Models are never downloaded on their own. `qwen3.5:9b` is the default; any other model has to be installed first
+with `POST /settings/models/pull` (the Settings page does this) and can be chosen only after that. The pull
+needs Ollama to be running; set `OLLAMA_URL` if it is not on `localhost:11434`. Any logged-in user can start a download
+on the machine that runs the server.
+
 ### Chat history
 
-Each account has one conversation, saved in the database, so it survives restarts and is the same in every
-browser. Only one answer per account can be generated at a time. A second question sent meanwhile gets
-`409`. An answer left unfinished by a crash stops blocking new questions after 10 minutes.
+An account can have many chats. They are saved in the database, so they survive restarts and are the same in
+every browser. All chats of an account can search the same documents, but each chat has its own document scope
+(`document_ids`, `null` = all documents) and remembers only its own messages.
+A new chat is named after its first question until you rename it. A chat that belongs to another account
+answers `404`. Only one answer per account can be generated at a time, even across different chats, because
+there is a single local model. A second question sent meanwhile gets `409`. An answer left unfinished by a crash stops blocking new questions after 10 minutes.
 
 ---
 

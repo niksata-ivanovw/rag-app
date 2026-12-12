@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { DocumentItem, ChatMessage } from '../types';
+import type { DocumentItem, ChatMessage, ChatSession } from '../types';
 
 export interface UploadResult {
   success: boolean;
@@ -20,6 +20,15 @@ export interface RagContextType {
   fetchDocuments: () => Promise<void>;
   uploadDocument: (file: File) => Promise<UploadResult>;
   deleteDocument: (documentId: number) => Promise<{ success: boolean; message: string }>;
+  /** The user's chats, most recently used first */
+  sessions: ChatSession[];
+  /** The open chat; null = a new chat that is created when its first question is sent */
+  activeSessionId: number | null;
+  /** Opens a new, empty chat (no server call until a question is sent) */
+  startNewChat: () => void;
+  renameSession: (sessionId: number, title: string) => Promise<boolean>;
+  deleteAllChats: () => Promise<boolean>;
+  deleteSession: (sessionId: number) => Promise<boolean>;
   messages: ChatMessage[];
   isQuerying: boolean;
   sendMessage: (question: string) => Promise<void>;
@@ -28,7 +37,6 @@ export interface RagContextType {
   regenerateLastAnswer: () => Promise<void>;
   /** Stops the answer that is being streamed (keeps the text received so far) */
   stopGeneration: () => void;
-  clearMessages: () => void;
   backendOnline: boolean;
 }
 
