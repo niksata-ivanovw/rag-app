@@ -4,17 +4,22 @@ import { Check, MessageSquarePlus, Pencil, Trash2, X } from 'lucide-react';
 import { useRag } from '../context/useRag';
 import { ConfirmModal } from '../components/ConfirmModal';
 import type { ChatSession } from '../types';
+import { useT } from '../i18n';
+import { chatTitle } from '../i18n/chatTitle';
+import type { Dictionary } from '../i18n/bg';
 
-const formatDate = (iso: string): string => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+const formatDate = (iso: string, locale: string): string =>
+  new Date(iso).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
 
 /** Every question has an answer, so a chat holds about half as many questions as messages */
-const questionsLabel = (messageCount: number): string => {
+const questionsLabel = (messageCount: number, t: Dictionary): string => {
   const questions = Math.ceil(messageCount / 2);
-  if (questions === 0) return 'Празен чат';
-  return questions === 1 ? '1 въпрос' : `${questions} въпроса`;
+  if (questions === 0) return t.history.empty;
+  return t.history.questions(questions);
 };
 
 export const HistoryPage: React.FC = () => {
+  const t = useT();
   const { sessions, renameSession, deleteSession, startNewChat } = useRag();
   const navigate = useNavigate();
 
@@ -46,18 +51,18 @@ export const HistoryPage: React.FC = () => {
     <section className="card">
       <div className="card-head card-head-center">
         <div>
-          <h2 className="card-title">История на чатовете</h2>
+          <h2 className="card-title">{t.history.title}</h2>
         </div>
         <div className="card-actions">
           <button type="button" className="btn btn-primary btn-sm" onClick={startNewChat}>
             <MessageSquarePlus size={16} />
-            <span>Нов чат</span>
+            <span>{t.common.newChat}</span>
           </button>
         </div>
       </div>
 
       {sessions.length === 0 ? (
-        <p className="card-desc">Още нямате чатове. Започнете нов чат и той ще се появи тук.</p>
+        <p className="card-desc">{t.history.none}</p>
       ) : (
         <div className="chat-history-list">
           {sessions.map((session) => (
@@ -74,13 +79,13 @@ export const HistoryPage: React.FC = () => {
                       if (e.key === 'Enter') saveTitle(session);
                       if (e.key === 'Escape') setEditingId(null);
                     }}
-                    aria-label="Име на чата"
+                    aria-label={t.history.nameAria}
                   />
                   <div className="chat-row-actions">
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => saveTitle(session)} aria-label="Запази">
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => saveTitle(session)} aria-label={t.history.save}>
                       <Check size={16} />
                     </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingId(null)} aria-label="Отказ">
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingId(null)} aria-label={t.common.cancel}>
                       <X size={16} />
                     </button>
                   </div>
@@ -88,16 +93,16 @@ export const HistoryPage: React.FC = () => {
               ) : (
                 <>
                   <button type="button" className="chat-row-main" onClick={() => navigate(`/chat/${session.id}`)}>
-                    <span className="chat-row-title">{session.title}</span>
+                    <span className="chat-row-title">{chatTitle(session.title, t)}</span>
                     <span className="chat-row-meta">
-                      {questionsLabel(session.message_count)} · {formatDate(session.updated_at)}
+                      {questionsLabel(session.message_count, t)} · {formatDate(session.updated_at, t.locale)}
                     </span>
                   </button>
                   <div className="chat-row-actions">
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => startEditing(session)} aria-label="Преименувай">
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => startEditing(session)} aria-label={t.history.rename}>
                       <Pencil size={16} />
                     </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setToDelete(session)} aria-label="Изтрий">
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setToDelete(session)} aria-label={t.history.delete}>
                       <Trash2 size={16} />
                     </button>
                   </div>
@@ -110,11 +115,11 @@ export const HistoryPage: React.FC = () => {
 
       <ConfirmModal
         isOpen={Boolean(toDelete)}
-        title="Изтриване на чат"
-        filename={toDelete?.title ?? ''}
-        message="Сигурни ли сте, че искате да изтриете този чат? Всички съобщения в него ще бъдат изтрити."
-        callout="Документите ви не се променят и останалите чатове остават."
-        confirmLabel="Изтрий чата"
+        title={t.chat.deleteTitle}
+        filename={toDelete ? chatTitle(toDelete.title, t) : ''}
+        message={t.chat.deleteMessage}
+        callout={t.chat.deleteCallout}
+        confirmLabel={t.chat.delete}
         isDeleting={isDeleting}
         onConfirm={confirmDelete}
         onCancel={() => setToDelete(null)}

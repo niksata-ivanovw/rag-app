@@ -41,6 +41,7 @@ class EvalStatsResponse(BaseModel):
     tracking_uri: str
     experiment: str
     ui_url: str
+    error_code: Optional[str]
     error: Optional[str]
     experiment_id: Optional[str]
     runs: List[EvalRunItem]

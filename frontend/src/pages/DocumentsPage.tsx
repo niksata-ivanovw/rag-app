@@ -3,10 +3,12 @@ import { useRag } from '../context/useRag';
 import { UploadSection } from '../components/UploadSection';
 import { DocumentCard } from '../components/DocumentCard';
 import { ConfirmModal } from '../components/ConfirmModal';
-import { RefreshCw, FileText, Layers, CheckCircle2, Search, X } from 'lucide-react';
+import { RefreshCw, FileText, CheckCircle2, Search, X } from 'lucide-react';
 import type { DocumentItem } from '../types';
+import { useT } from '../i18n';
 
 export const DocumentsPage: React.FC = () => {
+  const t = useT();
   const { documents, loadingDocuments, fetchDocuments, deleteDocument } = useRag();
 
   const [documentToDelete, setDocumentToDelete] = useState<DocumentItem | null>(null);
@@ -27,33 +29,13 @@ export const DocumentsPage: React.FC = () => {
   const filteredDocs = documents.filter((doc) =>
     doc.filename.toLowerCase().includes(searchFilter.toLowerCase())
   );
-  const totalChunks = documents.reduce((acc, doc) => acc + (doc.chunks_count || 0), 0);
-  const indexedCount = documents.filter((d) => d.status === 'indexed').length;
-
-  const stats = [
-    { icon: FileText, label: 'Документи', value: documents.length },
-    { icon: Layers, label: 'Векторизирани чънка', value: totalChunks },
-    { icon: CheckCircle2, label: 'Индексирани', value: indexedCount },
-  ];
 
   return (
     <div className="docs-page">
-      <div className="stat-row">
-        {stats.map(({ icon: Icon, label, value }) => (
-          <div key={label} className="card stat-tile">
-            <span className="stat-icon"><Icon size={20} /></span>
-            <div>
-              <div className="stat-value">{value}</div>
-              <div className="stat-label">{label}</div>
-            </div>
-          </div>
-        ))}
-      </div>
-
       <section className="card">
         <div className="card-head">
           <div>
-            <h2 className="card-title">Качване на документ</h2>
+            <h2 className="card-title">{t.documents.uploadTitle}</h2>
           </div>
         </div>
         <UploadSection />
@@ -63,7 +45,7 @@ export const DocumentsPage: React.FC = () => {
         <div className="notice notice-success">
           <CheckCircle2 size={18} />
           <span>{actionNotice}</span>
-          <button type="button" className="icon-btn icon-btn-sm" onClick={() => setActionNotice(null)} aria-label="Затвори">
+          <button type="button" className="icon-btn icon-btn-sm" onClick={() => setActionNotice(null)} aria-label={t.common.close}>
             <X size={15} />
           </button>
         </div>
@@ -72,20 +54,20 @@ export const DocumentsPage: React.FC = () => {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2 className="card-title">Моите документи</h2>
-            <p className="card-desc">{filteredDocs.length} от {documents.length}</p>
+            <h2 className="card-title">{t.documents.mine}</h2>
+            <p className="card-desc">{t.documents.ofTotal(filteredDocs.length, documents.length)}</p>
           </div>
           <div className="card-actions">
             <div className="search">
               <Search size={16} />
               <input
                 type="text"
-                placeholder="Търси по име…"
+                placeholder={t.documents.search}
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
               />
               {searchFilter && (
-                <button type="button" className="icon-btn icon-btn-sm" onClick={() => setSearchFilter('')} aria-label="Изчисти">
+                <button type="button" className="icon-btn icon-btn-sm" onClick={() => setSearchFilter('')} aria-label={t.documents.clearSearch}>
                   <X size={14} />
                 </button>
               )}
@@ -97,7 +79,7 @@ export const DocumentsPage: React.FC = () => {
               disabled={loadingDocuments}
             >
               <RefreshCw size={16} className={loadingDocuments ? 'spin' : ''} />
-              <span>Обнови</span>
+              <span>{t.common.refresh}</span>
             </button>
           </div>
         </div>
@@ -105,7 +87,7 @@ export const DocumentsPage: React.FC = () => {
         {loadingDocuments && documents.length === 0 ? (
           <div className="empty">
             <RefreshCw size={28} className="spin" />
-            <p>Зареждане на документите…</p>
+            <p>{t.documents.loading}</p>
           </div>
         ) : filteredDocs.length > 0 ? (
           <div className="doc-grid">
@@ -116,11 +98,11 @@ export const DocumentsPage: React.FC = () => {
         ) : (
           <div className="empty">
             <FileText size={36} />
-            <h3>Няма намерени документи</h3>
+            <h3>{t.documents.noneFound}</h3>
             <p>
               {searchFilter
-                ? `Няма резултати за „${searchFilter}“.`
-                : 'Качете PDF или DOCX файл, за да започнете.'}
+                ? t.documents.noResults(searchFilter)
+                : t.documents.start}
             </p>
           </div>
         )}
@@ -128,7 +110,7 @@ export const DocumentsPage: React.FC = () => {
 
       <ConfirmModal
         isOpen={Boolean(documentToDelete)}
-        title="Изтриване на документ"
+        title={t.documents.deleteTitle}
         filename={documentToDelete?.filename || ''}
         isDeleting={isDeleting}
         onConfirm={handleConfirmDelete}

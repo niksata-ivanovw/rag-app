@@ -46,7 +46,8 @@ class EvalStats:
     tracking_uri: str
     experiment: str
     ui_url: str
-    error: Optional[str] = None
+    error_code: Optional[str] = None  # no_database | no_runs | unavailable; the frontend words it
+    error: Optional[str] = None  # technical detail for 'unavailable'
     experiment_id: Optional[str] = None
     runs: List[EvalRun] = field(default_factory=list)
 
@@ -76,7 +77,7 @@ def load() -> EvalStats:
 def _load(uri: str) -> EvalStats:
     stats = EvalStats(available=False, tracking_uri=uri, experiment=EXPERIMENT, ui_url=UI_URL)
     if uri.startswith("sqlite:///") and not Path(uri[len("sqlite:///"):]).exists():
-        stats.error = "Няма MLflow база (evaluation/mlflow.db). Пуснете оценка с evaluation/run_baseline.py."
+        stats.error_code = "no_database"
         return stats
     # A tracking server that is down should fail fast instead of retrying for minutes
     os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
@@ -88,12 +89,13 @@ def _load(uri: str) -> EvalStats:
         experiment = client.get_experiment_by_name(EXPERIMENT)
         if experiment is None:
             stats.available = True
-            stats.error = f"Експериментът „{EXPERIMENT}“ още няма runs."
+            stats.error_code = "no_runs"
             return stats
         runs = client.search_runs([experiment.experiment_id], order_by=["attributes.start_time DESC"], max_results=MAX_RUNS)
     except Exception as e:  # MLflow problems must not break the rest of the page
         logger.warning("Could not read MLflow runs from %s: %s", uri, e)
-        stats.error = f"MLflow не е достъпен: {e}"
+        stats.error_code = "unavailable"
+        stats.error = str(e)
         return stats
 
     stats.available = True

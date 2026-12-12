@@ -5,24 +5,33 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import api from '../api/client';
-import type { EvalRun, StatisticsResponse } from '../types';
+import type { EvalRun, EvalStats, StatisticsResponse } from '../types';
+import { useT } from '../i18n';
+import type { Dictionary } from '../i18n/bg';
 
 /** MLflow metrics shown as tiles, in this order; scores are 0..1 and shown as % */
-const SCORE_TILES: { key: string; label: string; icon: LucideIcon }[] = [
-  { key: 'correctness', label: 'Коректност', icon: Target },
-  { key: 'faithfulness', label: 'Вярност към източниците', icon: ShieldCheck },
-  { key: 'retrieval_hit_at_k', label: 'Намерен верен документ (hit@k)', icon: Search },
-  { key: 'context_precision', label: 'Прецизност на контекста', icon: Crosshair },
+const SCORE_TILES: { key: string; label: 'correctness' | 'faithfulness' | 'hitAtK' | 'precision'; icon: LucideIcon }[] = [
+  { key: 'correctness', label: 'correctness', icon: Target },
+  { key: 'faithfulness', label: 'faithfulness', icon: ShieldCheck },
+  { key: 'retrieval_hit_at_k', label: 'hitAtK', icon: Search },
+  { key: 'context_precision', label: 'precision', icon: Crosshair },
 ];
 
 /** Columns of the runs table; old runs logged "answer_relevance", newer "answer_relevancy" */
-const RUN_COLUMNS: { label: string; keys: string[] }[] = [
-  { label: 'Коректност', keys: ['correctness'] },
-  { label: 'Вярност', keys: ['faithfulness'] },
-  { label: 'Релевантност', keys: ['answer_relevancy', 'answer_relevance'] },
-  { label: 'Контекст', keys: ['context_precision'] },
-  { label: 'hit@k', keys: ['retrieval_hit_at_k'] },
+const RUN_COLUMNS: { label: 'correctness' | 'colFaithfulness' | 'colRelevance' | 'colContext' | null; keys: string[] }[] = [
+  { label: 'correctness', keys: ['correctness'] },
+  { label: 'colFaithfulness', keys: ['faithfulness'] },
+  { label: 'colRelevance', keys: ['answer_relevancy', 'answer_relevance'] },
+  { label: 'colContext', keys: ['context_precision'] },
+  { label: null, keys: ['retrieval_hit_at_k'] }, // "hit@k" in every language
 ];
+
+/** MLflow problems come from the backend as a code, so they can be shown in either language */
+const evaluationMessage = ({ error_code, error, experiment }: EvalStats, t: Dictionary): string => {
+  if (error_code === 'no_database') return t.stats.noDatabase;
+  if (error_code === 'no_runs') return t.stats.noRuns(experiment);
+  return t.stats.unavailable(error ?? '');
+};
 
 const DATASET_LABELS: Record<string, string> = { bg: 'Български', mini_wikipedia: 'English (mini Wikipedia)' };
 
@@ -33,13 +42,13 @@ const metric = (run: EvalRun | undefined, keys: string[]): number | undefined =>
 const pct = (v: number | undefined) => (v === undefined ? '—' : `${Math.round(v * 100)}%`);
 const formatBytes = (b: number) =>
   b < 1024 * 1024 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`;
-const formatDuration = (s: number | null) => {
+const formatDuration = (s: number | null, t: Dictionary) => {
   if (s === null) return '—';
   const m = Math.round(s / 60);
-  return m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч ${m % 60} мин`;
+  return m < 60 ? t.stats.minutes(m) : t.stats.hours(Math.floor(m / 60), m % 60);
 };
-const formatDate = (iso: string) => new Date(iso).toLocaleString('bg-BG', { dateStyle: 'medium', timeStyle: 'short' });
-const formatDay = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString('bg-BG', { day: 'numeric', month: 'short' });
+const formatDate = (iso: string, locale: string) => new Date(iso).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
+const formatDay = (day: string, locale: string) => new Date(`${day}T00:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'short' });
 
 interface Tile { icon: LucideIcon; label: string; value: React.ReactNode; hint?: React.ReactNode }
 
@@ -60,29 +69,31 @@ const StatTiles: React.FC<{ tiles: Tile[] }> = ({ tiles }) => (
 
 /** "+5 pp" against the previous complete run of the same dataset */
 const Delta: React.FC<{ now?: number; before?: number }> = ({ now, before }) => {
+  const t = useT();
   if (now === undefined || before === undefined) return null;
   const d = Math.round((now - before) * 100);
-  if (d === 0) return <span className="delta">без промяна спрямо предишния run</span>;
+  if (d === 0) return <span className="delta" title={t.stats.vsPrevious}>{t.stats.noChange}</span>;
   return (
-    <span className={`delta ${d > 0 ? 'delta-up' : 'delta-down'}`}>
-      {d > 0 ? '▲' : '▼'} {Math.abs(d)} п.п. спрямо предишния run
+    <span className={`delta ${d > 0 ? 'delta-up' : 'delta-down'}`} title={t.stats.pointsVsPrevious}>
+      {d > 0 ? '▲' : '▼'} {Math.abs(d)} {t.stats.points(Math.abs(d))}
     </span>
   );
 };
 
 export const StatisticsPage: React.FC = () => {
+  const t = useT();
   const [data, setData] = useState<StatisticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [failed_, setFailed] = useState(false);
   const [dataset, setDataset] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setFailed(false);
     try {
       setData(await api.getStatistics());
     } catch {
-      setError('Статистиката не можа да се зареди. Работи ли бекендът?');
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -94,12 +105,14 @@ export const StatisticsPage: React.FC = () => {
     api
       .getStatistics()
       .then((s) => active && setData(s))
-      .catch(() => active && setError('Статистиката не можа да се зареди. Работи ли бекендът?'))
+      .catch(() => active && setFailed(true))
       .finally(() => active && setLoading(false));
     return () => {
       active = false;
     };
   }, []);
+
+  const error = failed_ ? t.stats.loadFailed : null;
 
   const runs = useMemo(() => data?.evaluation.runs ?? [], [data]);
   const datasets = useMemo(
@@ -119,8 +132,8 @@ export const StatisticsPage: React.FC = () => {
         <section className="card">
           <div className="empty">
             {error ? <AlertTriangle size={28} /> : <RefreshCw size={28} className="spin" />}
-            <p>{error ?? 'Зареждане на статистиката…'}</p>
-            {error && <button type="button" className="btn btn-outline" onClick={load}>Опитай пак</button>}
+            <p>{error ?? t.stats.loading}</p>
+            {error && <button type="button" className="btn btn-outline" onClick={load}>{t.stats.retry}</button>}
           </div>
         </section>
       </div>
@@ -137,30 +150,27 @@ export const StatisticsPage: React.FC = () => {
   const usageTiles: Tile[] = [
     {
       icon: FileText,
-      label: 'Документи',
+      label: t.stats.documents,
       value: usage.documents,
-      hint: `${usage.indexed_documents} индексирани · ${formatBytes(usage.storage_bytes)}`,
+      hint: `${formatBytes(usage.storage_bytes)}`,
     },
-    { icon: Layers, label: 'Векторизирани чънка', value: usage.chunks },
-    { icon: MessagesSquare, label: 'Чатове', value: usage.chats },
-    { icon: MessageCircleQuestion, label: 'Зададени въпроса', value: usage.questions },
+    { icon: Layers, label: t.stats.chunks, value: usage.chunks },
+    { icon: MessagesSquare, label: t.stats.chats, value: usage.chats },
+    { icon: MessageCircleQuestion, label: t.stats.questions, value: usage.questions },
     {
       icon: Timer,
-      label: 'Средно време за отговор',
-      value: usage.avg_answer_seconds === null ? '—' : `${usage.avg_answer_seconds.toFixed(1)} с`,
+      label: t.stats.avgTime,
+      value: usage.avg_answer_seconds === null ? '—' : t.stats.seconds(usage.avg_answer_seconds.toFixed(1)),
     },
   ];
 
   return (
     <div className="docs-page">
-      <div className="section-head">
-        <div>
-          <h2 className="card-title">Вашето използване</h2>
-          <p className="card-desc">От базата данни, само вашите документи и чатове</p>
-        </div>
+      <div className="section-head section-head-center">
+        <h2 className="card-title">{t.stats.usage}</h2>
         <button type="button" className="btn btn-outline" onClick={load} disabled={loading}>
           <RefreshCw size={16} className={loading ? 'spin' : ''} />
-          <span>Обнови</span>
+          <span>{t.common.refresh}</span>
         </button>
       </div>
       {error && <div className="notice upload-status-banner error"><AlertTriangle size={18} /><span>{error}</span></div>}
@@ -170,26 +180,26 @@ export const StatisticsPage: React.FC = () => {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2 className="card-title">Въпроси по дни</h2>
+            <h2 className="card-title">{t.stats.perDay}</h2>
             <p className="card-desc">
-              {weekTotal} въпроса за последните {usage.questions_per_day.length} дни
-              {usage.last_question_at && ` · последен: ${formatDate(usage.last_question_at)}`}
+              {t.stats.weekTotal(weekTotal, usage.questions_per_day.length)}
+              {usage.last_question_at && ` · ${t.stats.last(formatDate(usage.last_question_at, t.locale))}`}
             </p>
           </div>
           <div className="chip-row">
-            <span className="tag tag-ok"><span className="tag-dot" />{answered} отговорени</span>
-            {stopped > 0 && <span className="tag tag-warn"><span className="tag-dot" />{stopped} спрени</span>}
-            {failed > 0 && <span className="tag tag-bad"><span className="tag-dot" />{failed} с грешка</span>}
+            <span className="tag tag-ok"><span className="tag-dot" />{t.stats.answered(answered)}</span>
+            {stopped > 0 && <span className="tag tag-warn"><span className="tag-dot" />{t.stats.stopped(stopped)}</span>}
+            {failed > 0 && <span className="tag tag-bad"><span className="tag-dot" />{t.stats.failed(failed)}</span>}
           </div>
         </div>
-        <div className="day-chart" role="img" aria-label="Брой въпроси по дни">
+        <div className="day-chart" role="img" aria-label={t.stats.perDayAria}>
           {usage.questions_per_day.map((d) => (
-            <div key={d.day} className="day-col" title={`${formatDay(d.day)}: ${d.count} въпроса`}>
+            <div key={d.day} className="day-col" title={t.stats.dayTitle(formatDay(d.day, t.locale), d.count)}>
               <span className="day-tip">{d.count}</span>
               <div className="day-track">
                 <div className="day-bar" style={{ height: `${(d.count / maxPerDay) * 100}%` }} />
               </div>
-              <span className="day-label">{formatDay(d.day)}</span>
+              <span className="day-label">{formatDay(d.day, t.locale)}</span>
             </div>
           ))}
         </div>
@@ -197,9 +207,9 @@ export const StatisticsPage: React.FC = () => {
 
       <div className="section-head">
         <div>
-          <h2 className="card-title">Качество на отговорите (MLflow)</h2>
+          <h2 className="card-title">{t.stats.quality}</h2>
           <p className="card-desc">
-            Оценки от експеримента „{evaluation.experiment}“; общи за приложението, не за акаунта
+            {t.stats.qualityDesc}
           </p>
         </div>
         <div className="card-actions">
@@ -216,10 +226,10 @@ export const StatisticsPage: React.FC = () => {
         </div>
       </div>
 
-      {evaluation.error && (
+      {evaluation.error_code && (
         <div className="notice upload-status-banner warning">
           <FlaskConical size={18} />
-          <span>{evaluation.error}</span>
+          <span>{evaluationMessage(evaluation, t)}</span>
         </div>
       )}
 
@@ -227,7 +237,7 @@ export const StatisticsPage: React.FC = () => {
         <StatTiles
           tiles={SCORE_TILES.map(({ key, label, icon }) => ({
             icon,
-            label,
+            label: t.stats[label],
             value: pct(metric(latest, [key])),
             hint: <Delta now={metric(latest, [key])} before={metric(previous, [key])} />,
           }))}
@@ -236,12 +246,9 @@ export const StatisticsPage: React.FC = () => {
 
       {evaluation.available && (
         <section className="card">
-          <div className="card-head">
+          <div className="card-head card-head-center">
             <div>
               <h2 className="card-title">Runs</h2>
-              <p className="card-desc">
-                {datasetRuns.length} за този набор{latest && ` · последен пълен: ${latest.name}, ${latest.params.dataset_questions ?? '?'} въпроса, модел ${latest.params.llm_model ?? '?'}`}
-              </p>
             </div>
             {evaluation.experiment_id && (
               <a
@@ -249,10 +256,10 @@ export const StatisticsPage: React.FC = () => {
                 href={`${evaluation.ui_url}/#/experiments/${evaluation.experiment_id}`}
                 target="_blank"
                 rel="noreferrer"
-                title="Нужно е да работи `mlflow ui` на този адрес"
+                title={t.stats.needsUi}
               >
                 <ExternalLink size={16} />
-                <span>Отвори в MLflow</span>
+                <span>{t.stats.openMlflow}</span>
               </a>
             )}
           </div>
@@ -261,9 +268,9 @@ export const StatisticsPage: React.FC = () => {
               <thead>
                 <tr>
                   <th>Run</th>
-                  <th>Дата</th>
-                  {RUN_COLUMNS.map((c) => <th key={c.label} className="num">{c.label}</th>)}
-                  <th className="num">Времетраене</th>
+                  <th>{t.stats.date}</th>
+                  {RUN_COLUMNS.map((c) => <th key={c.keys[0]} className="num">{c.label ? t.stats[c.label] : 'hit@k'}</th>)}
+                  <th className="num">{t.stats.duration}</th>
                 </tr>
               </thead>
               <tbody>
@@ -271,19 +278,19 @@ export const StatisticsPage: React.FC = () => {
                   <tr key={r.run_id} className={r === latest ? 'row-latest' : ''}>
                     <td>
                       <a href={r.url} target="_blank" rel="noreferrer" className="run-link">{r.name}</a>
-                      {!r.complete && <span className="tag tag-warn run-tag">непълен</span>}
+                      {!r.complete && <span className="tag tag-warn run-tag">{t.stats.incomplete}</span>}
                       {r.status !== 'FINISHED' && <span className="tag tag-bad run-tag">{r.status.toLowerCase()}</span>}
                       <div className="run-meta">
                         {[r.params.reranker && r.params.reranker !== 'none' ? 'rerank' : null,
                           r.params.chunk_overlap_ratio ? `overlap ${r.params.chunk_overlap_ratio}` : null,
                           r.params.top_k ? `top_k ${r.params.top_k}` : null,
-                          r.params.judge_model ? `съдия ${r.params.judge_model.replace('openai:/', '')}` : null,
+                          r.params.judge_model ? t.stats.judge(r.params.judge_model.replace('openai:/', '')) : null,
                         ].filter(Boolean).join(' · ')}
                       </div>
                     </td>
-                    <td className="nowrap">{formatDate(r.start_time)}</td>
-                    {RUN_COLUMNS.map((c) => <td key={c.label} className="num">{pct(metric(r, c.keys))}</td>)}
-                    <td className="num nowrap">{formatDuration(r.duration_seconds)}</td>
+                    <td className="nowrap">{formatDate(r.start_time, t.locale)}</td>
+                    {RUN_COLUMNS.map((c) => <td key={c.keys[0]} className="num">{pct(metric(r, c.keys))}</td>)}
+                    <td className="num nowrap">{formatDuration(r.duration_seconds, t)}</td>
                   </tr>
                 ))}
               </tbody>

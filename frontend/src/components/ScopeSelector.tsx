@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, FileText, Files, Layers, X } from 'lucide-react';
 import { useRag } from '../context/useRag';
+import { useT } from '../i18n';
 
 /** Chooses which documents the RAG query searches in (none selected = all documents). */
 export const ScopeSelector: React.FC = () => {
+  const t = useT();
   const { selectedDocumentIds, selectedDocuments, toggleSelectDocument, clearDocumentSelection, documents } = useRag();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -27,10 +29,10 @@ export const ScopeSelector: React.FC = () => {
   const hasSelection = count > 0;
   const label =
     count === 0
-      ? `Всички документи (${documents.length})`
+      ? t.scope.all(documents.length)
       : count === 1
         ? selectedDocuments[0].filename
-        : `${count} от ${documents.length} документа`;
+        : t.scope.some(count, documents.length);
 
   return (
     <div className="scope" ref={ref}>
@@ -38,7 +40,7 @@ export const ScopeSelector: React.FC = () => {
         type="button"
         className={`scope-btn ${hasSelection ? 'active' : ''}`}
         onClick={() => setOpen(!open)}
-        title={hasSelection ? selectedDocuments.map((d) => d.filename).join('\n') : 'Обхват на търсене'}
+        title={hasSelection ? selectedDocuments.map((d) => d.filename).join('\n') : t.scope.title}
         aria-haspopup="true"
         aria-expanded={open}
       >
@@ -52,8 +54,8 @@ export const ScopeSelector: React.FC = () => {
           type="button"
           className="icon-btn icon-btn-sm"
           onClick={clearDocumentSelection}
-          title="Търси във всички документи"
-          aria-label="Изчисти филтъра"
+          title={t.scope.searchAll}
+          aria-label={t.scope.clearFilter}
         >
           <X size={14} />
         </button>
@@ -62,10 +64,10 @@ export const ScopeSelector: React.FC = () => {
       {open && (
         <div className="scope-menu">
           <div className="scope-menu-head">
-            <span>Търсене в</span>
+            <span>{t.scope.searchIn}</span>
             {hasSelection && (
               <button type="button" className="scope-clear" onClick={clearDocumentSelection}>
-                Изчисти
+                {t.scope.clear}
               </button>
             )}
           </div>
@@ -79,8 +81,8 @@ export const ScopeSelector: React.FC = () => {
               onChange={clearDocumentSelection}
             />
             <span className="scope-item-text">
-              <span className="scope-item-title">Всички документи</span>
-              <span className="scope-item-meta">Без филтър</span>
+              <span className="scope-item-title">{t.scope.allDocuments}</span>
+              <span className="scope-item-meta">{t.scope.noFilter}</span>
             </span>
           </label>
 
@@ -98,13 +100,13 @@ export const ScopeSelector: React.FC = () => {
                 />
                 <span className="scope-item-text">
                   <span className="scope-item-title" title={doc.filename}>{doc.filename}</span>
-                  <span className="scope-item-meta">{doc.chunks_count} чънка</span>
+                  <span className="scope-item-meta">{t.documentCard.chunks(doc.chunks_count)}</span>
                 </span>
               </label>
             );
           })}
 
-          {documents.length === 0 && <div className="scope-empty">Няма качени документи</div>}
+          {documents.length === 0 && <div className="scope-empty">{t.scope.empty}</div>}
         </div>
       )}
     </div>

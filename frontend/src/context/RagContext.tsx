@@ -4,6 +4,7 @@ import { useMatch, useNavigate } from 'react-router-dom';
 import type { DocumentItem, ChatMessage, ChatSession, InvalidFileDetail, ServerChatMessage } from '../types';
 import { api, ApiError } from '../api/client';
 import { RagContext, type UploadResult } from './ragContextInstance';
+import { tr } from '../i18n';
 
 /** abort() reason that means "the user pressed Stop" (clearing the chat aborts without it) */
 const STOP_REASON = 'user-stopped';
@@ -20,41 +21,41 @@ const removeLegacyKeys = (): number[] => {
   return [];
 };
 
-const MIME_LABELS: Record<string, string> = {
-  'application/pdf': 'PDF',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'DOCX',
-  'application/zip': 'ZIP архив',
-  'application/msword': 'стар Word (.doc)',
+const mimeLabel = (mime: string): string => {
+  const labels: Record<string, string> = {
+    'application/pdf': 'PDF',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'DOCX',
+    'application/zip': tr().upload.zip,
+    'application/msword': tr().upload.oldWord,
+  };
+  return labels[mime] ?? mime;
 };
 
-/** Bulgarian text for a 415 response from the upload endpoint */
+/** Text in the interface language for a 415 response from the upload endpoint */
 const invalidFileMessage = (fileName: string, detail?: InvalidFileDetail | string): string => {
   if (!detail || typeof detail === 'string') {
-    return `Файлът „${fileName}“ не е валиден PDF или DOCX документ.`;
+    return tr().upload.invalid(fileName);
   }
   switch (detail.code) {
     case 'unsupported_extension':
-      return `Неподдържан тип файл „${fileName}“. Поддържат се само .pdf и .docx.`;
+      return tr().upload.unsupported(fileName);
     case 'empty_file':
-      return `Файлът „${fileName}“ е празен.`;
+      return tr().upload.emptyFile(fileName);
     case 'content_mismatch': {
       const actual = detail.detected_mime
-        ? `всъщност е ${MIME_LABELS[detail.detected_mime] ?? detail.detected_mime}`
-        : 'съдържанието му не е разпознат формат';
-      return `Файлът „${fileName}“ не е това, което подсказва разширението му – ${actual}.`;
+        ? tr().upload.actualType(mimeLabel(detail.detected_mime))
+        : tr().upload.unknownType;
+      return tr().upload.mismatch(fileName, actual);
     }
     case 'corrupted_file':
-      return `Файлът „${fileName}“ не може да бъде отворен. Вероятно е повреден или защитен с парола.`;
+      return tr().upload.corrupted(fileName);
     default:
-      return detail.message || `Файлът „${fileName}“ не е валиден PDF или DOCX документ.`;
+      return tr().upload.invalid(fileName); // detail.message is English only
   }
 };
 
 // While another tab is generating an answer in the open chat, check for it this often
 const OTHER_TAB_POLL_MS = 3000;
-
-const BUSY_MESSAGE =
-  'В момента се генерира друг отговор за този акаунт (в друг чат, раздел или прозорец). Изчакайте го да завърши или го спрете.';
 
 const formatTimestamp = (iso: string): string => {
   const date = new Date(iso);
@@ -306,10 +307,10 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await fetchDocuments();
       return {
         success: true,
-        message: result.message || `Файлът „${file.name}“ е качен и индексиран (${result.chunks_indexed} чънка).`,
+        message: tr().upload.success(file.name, result.chunks_indexed),
       };
     } catch (err: unknown) {
-      let errorMsg = 'Грешка при качване на файла.';
+      let errorMsg = tr().upload.error;
       if (err && typeof err === 'object' && 'response' in err) {
         const axErr = err as { response?: { status?: number; data?: { detail?: string | InvalidFileDetail } } };
         if (axErr.response?.status === 415) {
@@ -319,7 +320,7 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             success: false,
             duplicate: true,
-            message: `Документ с име „${file.name}“ вече съществува. Изтрийте стария или преименувайте файла и опитайте отново.`,
+            message: tr().upload.duplicate(file.name),
           };
         }
         const detail = axErr.response?.data?.detail;
@@ -332,15 +333,15 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteDocument = async (documentId: number): Promise<{ success: boolean; message: string }> => {
     try {
-      const result = await api.deleteDocument(documentId);
+      await api.deleteDocument(documentId);
       await fetchDocuments();
       return {
         success: true,
-        message: result.message || 'Документът е изтрит.',
+        message: tr().documents.deleted,
       };
     } catch (err: unknown) {
       console.error('Delete error:', err);
-      let errorMsg = 'Грешка при изтриване на документа.';
+      let errorMsg = tr().documents.deleteError;
       if (err && typeof err === 'object' && 'response' in err) {
         const axErr = err as { response?: { data?: { detail?: string } } };
         errorMsg = axErr.response?.data?.detail || errorMsg;
@@ -375,6 +376,19 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const updateAssistant = (update: (m: ChatMessage) => ChatMessage) =>
       setMessages((prev) => prev.map((m) => (m.id === assistantId ? update(m) : m)));
 
+    // Tokens arrive far faster than the screen refreshes: collect them and apply them
+    // at most once per frame, so the chat re-renders ~60 times a second, not once per token.
+    let pendingText = '';
+    let frame = 0;
+    const flushTokens = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      if (!pendingText) return;
+      const chunk = pendingText;
+      pendingText = '';
+      updateAssistant((m) => ({ ...m, content: m.content + chunk }));
+    };
+
     setIsQuerying(true);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -393,7 +407,8 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               updateAssistant((m) => ({ ...m, sources: event.sources }));
               break;
             case 'token':
-              updateAssistant((m) => ({ ...m, content: m.content + event.content }));
+              pendingText += event.content;
+              if (!frame) frame = requestAnimationFrame(flushTokens);
               break;
             case 'error':
               throw new Error(event.detail);
@@ -401,8 +416,10 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
         controller.signal
       );
+      flushTokens();
       updateAssistant((m) => ({ ...m, streaming: false }));
     } catch (err: unknown) {
+      flushTokens(); // keep whatever already arrived
       if (controller.signal.aborted) {
         // Stop: keep the partial answer. Clear chat: the message is gone anyway.
         if (controller.signal.reason === STOP_REASON) {
@@ -413,10 +430,10 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error('Query error:', err);
       const errorMsg =
         err instanceof ApiError && err.status === 409
-          ? BUSY_MESSAGE
+          ? tr().chatErrors.busy
           : err instanceof Error && err.message
             ? err.message
-            : 'Възникна грешка при обработката на въпроса.';
+            : tr().chatErrors.query;
       updateAssistant((m) => ({
         ...m,
         // keep whatever was already streamed, then show the error
@@ -471,7 +488,7 @@ ${errorMsg}` : errorMsg,
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMessage.id
-              ? { ...m, content: 'Чатът не можа да бъде създаден. Опитайте отново.', error: true, streaming: false }
+              ? { ...m, content: tr().chatErrors.create, error: true, streaming: false }
               : m
           )
         );

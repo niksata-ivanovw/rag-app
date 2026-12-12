@@ -2,6 +2,8 @@ import React from 'react';
 import { FileText, Trash2, Calendar, HardDrive, Layers, Check } from 'lucide-react';
 import type { DocumentItem } from '../types';
 import { useRag } from '../context/useRag';
+import { useT } from '../i18n';
+import type { Dictionary } from '../i18n/bg';
 
 interface DocumentCardProps {
   document: DocumentItem;
@@ -15,23 +17,24 @@ const formatFileSize = (bytes: number): string => {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 };
 
-const formatDate = (dateStr: string | null): string => {
-  if (!dateStr) return 'Неизвестна дата';
+const formatDate = (dateStr: string | null, t: Dictionary): string => {
+  if (!dateStr) return t.documentCard.unknownDate;
   const d = new Date(dateStr);
   if (Number.isNaN(d.getTime())) return dateStr;
-  return d.toLocaleDateString('bg-BG', { year: 'numeric', month: 'short', day: 'numeric' });
+  return d.toLocaleDateString(t.locale, { year: 'numeric', month: 'short', day: 'numeric' });
 };
 
-const STATUS: Record<string, { label: string; tone: string }> = {
-  indexed: { label: 'Индексиран', tone: 'ok' },
-  uploaded_only: { label: 'Само в MinIO', tone: 'warn' },
+const STATUS: Record<string, { key: 'indexed' | 'minioOnly'; tone: string }> = {
+  indexed: { key: 'indexed', tone: 'ok' },
+  uploaded_only: { key: 'minioOnly', tone: 'warn' },
 };
 
 export const DocumentCard: React.FC<DocumentCardProps> = ({ document, onDeleteRequest }) => {
+  const t = useT();
   const { selectedDocumentIds, toggleSelectDocument } = useRag();
   const isSelected = selectedDocumentIds.includes(document.id);
   const isPdf = document.filename.toLowerCase().endsWith('.pdf');
-  const status = STATUS[document.status] ?? { label: 'Без файл в MinIO', tone: 'bad' };
+  const status = STATUS[document.status] ?? { key: 'noFile' as const, tone: 'bad' };
 
   return (
     <article className={`doc-card ${isSelected ? 'selected' : ''}`}>
@@ -42,8 +45,8 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({ document, onDeleteRe
         <button
           type="button"
           className="icon-btn icon-btn-danger"
-          title={`Изтрий ${document.filename}`}
-          aria-label={`Изтрий ${document.filename}`}
+          title={t.documentCard.delete(document.filename)}
+          aria-label={t.documentCard.delete(document.filename)}
           onClick={() => onDeleteRequest(document)}
         >
           <Trash2 size={16} />
@@ -53,25 +56,25 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({ document, onDeleteRe
       <h3 className="doc-name" title={document.filename}>{document.filename}</h3>
 
       <div className="doc-meta">
-        <span><Calendar size={13} />{formatDate(document.upload_date)}</span>
+        <span><Calendar size={13} />{formatDate(document.upload_date, t)}</span>
         <span><HardDrive size={13} />{formatFileSize(document.size)}</span>
-        <span><Layers size={13} />{document.chunks_count} чънка</span>
+        <span><Layers size={13} />{t.documentCard.chunks(document.chunks_count)}</span>
       </div>
 
       <div className="doc-bottom">
         <span className={`tag tag-${status.tone}`}>
           <span className="tag-dot" />
-          {status.label}
+          {t.documentCard[status.key]}
         </span>
         <button
           type="button"
           className={`select-chip ${isSelected ? 'active' : ''}`}
           onClick={() => toggleSelectDocument(document)}
           aria-pressed={isSelected}
-          title={isSelected ? 'Премахни от търсенето в чата' : 'Добави към търсенето в чата'}
+          title={isSelected ? t.documentCard.removeFromSearch : t.documentCard.addToSearch}
         >
           {isSelected && <Check size={14} />}
-          {isSelected ? 'Избран за чата' : 'Използвай в чата'}
+          {isSelected ? t.documentCard.selected : t.documentCard.use}
         </button>
       </div>
     </article>
