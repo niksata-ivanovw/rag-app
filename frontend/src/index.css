@@ -257,8 +257,8 @@ p {
 }
 
 .chat-list-item.active {
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  background: var(--surface-3);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -279,9 +279,11 @@ p {
   color: var(--text);
 }
 
+/* the open page is marked in neutral ink, so the green "Нов чат" button stays the only accent */
 .nav-item.active {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--surface-3);
+  color: var(--text);
+  font-weight: 600;
 }
 
 .nav-count {
@@ -297,8 +299,8 @@ p {
 }
 
 .nav-item.active .nav-count {
-  background: rgba(250, 247, 240, 0.2);
-  color: var(--accent-ink);
+  background: var(--surface);
+  color: var(--text);
 }
 
 .sidebar-foot {
