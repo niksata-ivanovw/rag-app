@@ -14,7 +14,7 @@ export const Topbar: React.FC = () => {
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <h1 className="topbar-title">{current?.title ?? 'RAG Assistant'}</h1>
+        <h1 className="topbar-title">{current?.title ?? 'Scrinium'}</h1>
       </div>
 
       <div className="topbar-right">

@@ -11,6 +11,6 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/chat', label: 'Чат', title: 'Чат', icon: MessageSquareText },
   { to: '/documents', label: 'Документи', title: 'Документи', icon: FileText },
   { to: '/statistics', label: 'Статистика', title: 'Статистика', icon: BarChart3 },
-  { to: '/history', label: 'История', title: 'История на чатовете', icon: History },
+  { to: '/history', label: 'История', title: 'История', icon: History },
   { to: '/settings', label: 'Настройки', title: 'Настройки', icon: Settings },
 ];

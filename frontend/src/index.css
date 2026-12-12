@@ -1,5 +1,5 @@
 /* ==========================================================================
-   RAG Assistant — light chatbot UI
+   Scrinium — paper and forest green UI
    All colors live here as tokens; tweak these to match the reference design.
    ========================================================================== */
 
@@ -194,20 +194,17 @@ p {
   gap: 10px;
 }
 
-.brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: var(--accent-ink);
+/* Scrinium logo (components/Logo.tsx): colours come from --text and --accent */
+.brand-wordmark {
+  display: block;
+  height: 30px;
+  width: auto;
 }
 
-.brand-name {
-  font-weight: 700;
-  font-size: 17px;
-  letter-spacing: -0.01em;
+.brand-monogram {
+  display: none;
+  height: 32px;
+  width: auto;
 }
 
 .sidebar-nav {
@@ -635,12 +632,18 @@ p {
 }
 
 .avatar-ai {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.avatar-logo {
+  width: 22px;
+  height: 22px;
 }
 
 .msg-error .avatar-ai {
   background: var(--bad);
+  color: var(--accent-ink);
 }
 
 .pulse {
@@ -1687,7 +1690,14 @@ p {
     padding: 0 0 20px;
   }
 
-  .brand-name,
+  .brand-wordmark {
+    display: none;
+  }
+
+  .brand-monogram {
+    display: block;
+  }
+
   .nav-label,
   .nav-count,
   .chat-list {
@@ -1770,8 +1780,13 @@ p {
 .auth-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
   margin-bottom: 28px;
+}
+
+.auth-wordmark {
+  display: block;
+  height: 36px;
+  width: auto;
 }
 
 .auth-title {
