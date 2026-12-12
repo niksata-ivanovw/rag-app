@@ -18,7 +18,7 @@ export const RequireAuth: React.FC = () => {
   return <Outlet />;
 };
 
-/** /login and /register: a logged-in user goes straight to the app */
+/** The home page, /login and /register: a logged-in user goes straight to the app */
 export const PublicOnly: React.FC = () => {
   const { token } = useAuth();
   const location = useLocation();
