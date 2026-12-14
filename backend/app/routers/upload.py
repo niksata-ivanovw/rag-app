@@ -1,4 +1,5 @@
 from fastapi import APIRouter, UploadFile, Depends, File, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from llama_index.core.base.embeddings.base import BaseEmbedding
 
 from app.dependencies import DatabasePool, get_db_pool, get_embed_model, get_storage_service
@@ -40,7 +41,7 @@ async def handle_upload(
 
     # Check the real content (magic bytes + the file actually opens) before anything is stored
     try:
-        mime_type = validate_document(filename, file_bytes)
+        mime_type = await run_in_threadpool(validate_document, filename, file_bytes)
     except InvalidFileError as e:
         raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=e.to_detail())
 
@@ -54,7 +55,10 @@ async def handle_upload(
         raise _duplicate(filename)
 
     try:
-        result = IngestionService(db_pool, embed_model).ingest(
+        # Parsing and embedding take seconds per file and are blocking calls. Running them in a worker thread
+        # keeps the server answering (chat, document list) while the frontend uploads a batch file by file.
+        result = await run_in_threadpool(
+            IngestionService(db_pool, embed_model).ingest,
             user_id=user_id,
             filename=filename,
             file_bytes=file_bytes,

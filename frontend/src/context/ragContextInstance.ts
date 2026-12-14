@@ -4,6 +4,8 @@ import type { DocumentItem, ChatMessage, ChatSession } from '../types';
 export interface UploadResult {
   success: boolean;
   message: string;
+  /** Chunks created, on success */
+  chunks?: number;
   /** True when the backend refused the upload because the file already exists (HTTP 409) */
   duplicate?: boolean;
 }
@@ -18,7 +20,8 @@ export interface RagContextType {
   toggleSelectDocument: (doc: DocumentItem) => void;
   clearDocumentSelection: () => void;
   fetchDocuments: () => Promise<void>;
-  uploadDocument: (file: File) => Promise<UploadResult>;
+  /** Uploads and indexes one file; onProgress reports the share sent (0-1) before server-side indexing */
+  uploadDocument: (file: File, onProgress?: (fraction: number) => void) => Promise<UploadResult>;
   deleteDocument: (documentId: number) => Promise<{ success: boolean; message: string }>;
   /** The user's chats, most recently used first */
   sessions: ChatSession[];

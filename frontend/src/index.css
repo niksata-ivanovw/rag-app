@@ -1439,7 +1439,7 @@ p {
 }
 
 .upload-dropzone.uploading {
-  cursor: progress;
+  border-style: solid;
 }
 
 .file-input-hidden {
@@ -1476,6 +1476,133 @@ p {
 
 .upload-status-banner {
   margin-top: 12px;
+}
+
+.upload-queue {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upload-queue-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+.upload-queue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.upload-queue-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 8px 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.upload-queue-item > .status-icon {
+  margin-top: 2px;
+  color: var(--text-3);
+}
+
+.upload-queue-item.sending > .status-icon,
+.upload-queue-item.indexing > .status-icon {
+  color: var(--accent-text);
+}
+
+.upload-queue-item.done {
+  background: var(--ok-soft);
+  border-color: transparent;
+  color: var(--ok-ink);
+}
+
+.upload-queue-item.duplicate {
+  background: var(--warn-soft);
+  border-color: transparent;
+  color: var(--warn-ink);
+}
+
+.upload-queue-item.error,
+.upload-queue-item.rejected {
+  background: var(--bad-soft);
+  border-color: transparent;
+  color: var(--bad-ink);
+}
+
+.upload-queue-item.done > .status-icon,
+.upload-queue-item.duplicate > .status-icon,
+.upload-queue-item.error > .status-icon,
+.upload-queue-item.rejected > .status-icon {
+  color: inherit;
+}
+
+.upload-queue-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.upload-queue-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.upload-queue-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-queue-size {
+  flex-shrink: 0;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.upload-queue-status {
+  font-size: 13px;
+  opacity: 0.9;
+}
+
+.upload-queue-bar {
+  margin-top: 4px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.upload-queue-bar > div {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s;
+}
+
+.upload-queue-item .status-close-btn {
+  flex-shrink: 0;
+  margin-top: -4px;
 }
 
 /* Notices */

@@ -127,13 +127,17 @@ export const api = {
     return response.data;
   },
 
-  async uploadDocument(file: File): Promise<UploadResponse> {
+  /** onProgress gets the share of the file sent so far (0-1); indexing on the server starts after 1 */
+  async uploadDocument(file: File, onProgress?: (fraction: number) => void): Promise<UploadResponse> {
     const formData = new FormData();
     formData.append('file', file);
 
     const response = await apiClient.post<UploadResponse>('/documents', formData, {
       headers: {
         'Content-Type': 'multipart/form-data',
+      },
+      onUploadProgress: (e) => {
+        if (onProgress && e.total) onProgress(e.loaded / e.total);
       },
     });
     return response.data;

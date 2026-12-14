@@ -301,12 +301,13 @@ export const RagProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const clearDocumentSelection = () => setScope([]);
 
-  const uploadDocument = async (file: File): Promise<UploadResult> => {
+  const uploadDocument = async (file: File, onProgress?: (fraction: number) => void): Promise<UploadResult> => {
     try {
-      const result = await api.uploadDocument(file);
+      const result = await api.uploadDocument(file, onProgress);
       await fetchDocuments();
       return {
         success: true,
+        chunks: result.chunks_indexed,
         message: tr().upload.success(file.name, result.chunks_indexed),
       };
     } catch (err: unknown) {
