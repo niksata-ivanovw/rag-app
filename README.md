@@ -181,4 +181,4 @@ This is set up for **local development**, not for deployment as it is:
 
 ## License
 
-[MIT](backend/LICENSE)
+[GNU GPLv3 or later](backend/LICENSE)

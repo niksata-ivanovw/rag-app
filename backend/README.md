@@ -625,4 +625,4 @@ One run per configuration, December 2026, `multilingual-e5-large`, answers by `q
 
 ## License
 
-[MIT](LICENSE)
+[GNU GPLv3 or later](LICENSE)
