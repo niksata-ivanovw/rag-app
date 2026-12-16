@@ -14,7 +14,7 @@ from app.dependencies import DatabasePool, get_db_pool, get_embed_model, get_llm
 from app.schemas.query import QueryRequest, QueryResponse
 from app.security import get_current_user_id
 from app.services import chat_history, llm_models, user_settings
-from app.services.chat_service import PgVectorRetriever, build_chat_engine, node_to_source
+from app.services.chat_service import HybridRetriever, PgVectorRetriever, build_chat_engine, node_to_source
 from app.services.retriever import VectorRetrieverService
 
 logger = logging.getLogger("rag.query")
@@ -54,7 +54,8 @@ def _make_engine(request: QueryRequest, user_id: int, turn: chat_history.Turn, d
     if settings.answer_model:
         # The user picked another installed model; it also rewrites follow-ups, so only one model is loaded
         llm = condense_llm = llm_models.make_llm(settings.answer_model)
-    retriever = PgVectorRetriever(
+    retriever_class = HybridRetriever if settings.hybrid_enabled else PgVectorRetriever
+    retriever = retriever_class(
         VectorRetrieverService(db_pool, embed_model),
         user_id=user_id,
         top_k=request.top_k or settings.top_k,

@@ -20,6 +20,7 @@ The web interface is in [`../frontend`](../frontend/README.md).
 | **Parsers** | Turn DOCX and PDF files into paragraphs, headings and table rows. |
 | **Chunking** | Splits at headings first. Long sections are also split where the topic changes, measured with embeddings. Chunks aim for 300–1200 characters. Each chunk starts with a `document title > section` line and repeats up to 15% of the previous chunk of the same section. |
 | **Retrieval** | Exact cosine similarity search over the chunks the user is allowed to search. It fetches 8 candidate chunks. |
+| **Hybrid search** (optional, per user) | Runs the vector search and a PostgreSQL full-text (keyword) search, 20 chunks each, and merges the two lists with Reciprocal Rank Fusion. The best 8 fused chunks go on to the reranker. See [Hybrid search](#hybrid-search). |
 | **Reranking** | A cross-encoder (`bge-reranker-v2-m3`) reads the question together with each candidate and keeps the best `top_k` (default 4) for the answer. |
 | **Chat engine** | LlamaIndex condense-plus-context: rewrites a follow-up into a standalone question, retrieves chunks, and answers only from them, in the question's language. |
 
@@ -45,9 +46,10 @@ backend/
 │       ├── embeddings.py        # The embedding model, shared by the API, scripts and evaluation
 │       ├── file_validation.py   # Checks that an upload really is a readable PDF or DOCX
 │       ├── document_repository.py
-│       ├── retriever.py         # pgvector search
+│       ├── retriever.py         # pgvector search and full-text (keyword) search
+│       ├── hybrid_search.py     # Keyword query from a question, Reciprocal Rank Fusion
 │       ├── reranker.py          # Cross-encoder reranking of the retrieved chunks
-│       ├── chat_service.py      # LlamaIndex chat engine and prompts
+│       ├── chat_service.py      # LlamaIndex chat engine, prompts, PgVectorRetriever and HybridRetriever
 │       ├── chat_history.py      # Saved chats and their messages
 │       ├── user_settings.py     # Per-account settings
 │       ├── llm_models.py        # Ollama models: list, install, use
@@ -57,6 +59,7 @@ backend/
 │       └── storage_service.py   # MinIO operations
 ├── evaluation/                  # MLflow evaluation of the RAG (not part of the API)
 ├── migrations/                  # Numbered SQL files
+├── tests/                       # Unit tests (pytest), no database or models needed
 ├── scripts/
 │   ├── migrate.py               # Applies the migrations
 │   ├── batch_ingest.py          # Ingests a folder of documents for one user
@@ -223,7 +226,7 @@ Everything else needs the header `Authorization: Bearer <token>`.
 | `DELETE /documents/{id}` | Delete a document, its chunks and its stored file. |
 | `POST /auth/change-password` | Change your password (`current_password`, `new_password`). |
 | `POST /auth/delete-account` | Delete your account with its documents, stored files, chats and settings (body `{"password": "..."}`). |
-| `GET /settings` | Your settings: passages per question, reranker, system prompt, answer model. |
+| `GET /settings` | Your settings: passages per question, hybrid search, reranker, system prompt, answer model. |
 | `PATCH /settings` | Change some of them. An answer model must be installed (`409` otherwise). |
 | `GET /settings/models` | Installed Ollama models, plus the suggested ones that are not installed yet. |
 | `POST /settings/models/pull` | Install a model; streams Ollama's download progress as NDJSON. |
@@ -280,7 +283,7 @@ as `uploaded_only` instead of `indexed`.
 | Field | Default | Meaning |
 |---|---|---|
 | `question` | required | At least 2 characters. |
-| `top_k` | your setting (`4`) | Number of chunks the model gets (1–10). With the reranker on, the search fetches 8 (or `top_k`, if larger) and the reranker keeps the best `top_k`. |
+| `top_k` | your setting (`4`) | Number of chunks the model gets (1–10). With the reranker on, the search fetches 8 (or `top_k`, if larger) and the reranker keeps the best `top_k`. With hybrid search on, those 8 are the best of the fused list. |
 | `document_ids` | all documents | Search only these documents (ids from `GET /documents`, at most 200). |
 | `regenerate` | `false` | Replace the answer to the last question. Send the same question again. |
 
@@ -304,7 +307,9 @@ Response from `POST /query` (values shortened):
 }
 ```
 
-`page` is currently always `null`, because chunks don't record page numbers.
+`page` is currently always `null`, because chunks don't record page numbers. `similarity_score` is always the
+cosine similarity. With hybrid search, `metadata` also has `rrf_score` (the fused score) and, for chunks the
+keyword search found, `keyword_score` (`ts_rank_cd`).
 
 `POST /query/stream` returns NDJSON, one JSON object per line:
 
@@ -321,7 +326,8 @@ sent is saved with the status `stopped`.
 ### Settings
 
 Each account has its own settings (migration `0005`): how many passages the model gets per question (1 to 10,
-default 4), whether the reranker is used (only if the server started with it, see `RERANK_ENABLED`), the system
+default 4), whether hybrid search is used (migration `0007`, off by default), whether the reranker is used (only if
+the server started with it, see `RERANK_ENABLED`), the system
 prompt (the default one from `chat_service.py` until the user edits it; the separate instruction to answer only from
 the retrieved excerpts is not editable) and the model that writes the answers. Embedding models such as `bge-m3`
 are not offered, since they can't write answers.
@@ -358,6 +364,45 @@ answers `404`. Only one answer per account can be generated at a time, even acro
 there is a single local model. A second question sent meanwhile gets `409`. An answer left unfinished by a crash stops blocking new questions after 10 minutes.
 
 ---
+
+## Hybrid search
+
+Vector search finds passages with the same meaning, even in other words, but can miss exact names, numbers
+and rare terms. Keyword search is the opposite. With **Hybrid search** on (Settings, per account), each
+question runs both:
+
+1. **Vector search**: the 20 chunks with the highest cosine similarity.
+2. **Keyword search**: PostgreSQL full-text search over `document_chunks.content_tsv`, a generated `tsvector`
+   column with a GIN index (migration `0007`). Up to 20 chunks, best `ts_rank_cd` first.
+3. **Fusion**: Reciprocal Rank Fusion. Each chunk scores `1 / (60 + rank)` in each list it appears in, summed.
+   Only ranks count, because cosine similarity and `ts_rank_cd` are on different scales. A chunk that both
+   searches found usually comes first.
+4. **Reranking**: the best 8 fused chunks go to `bge-reranker-v2-m3`, which keeps the best `top_k`. With the
+   reranker off, the best `top_k` fused chunks are used directly.
+
+Both searches only look at the user's own documents, and at the chat's selected documents if any.
+
+**Keyword query.** The question is lowercased and split into words. Very common Bulgarian and English words
+("на", "какво", "the", "what") and single letters are dropped; numbers are kept. The rest are joined with `or`
+and passed to `websearch_to_tsquery('simple', …)`, so a chunk matches if it contains any of them, and chunks
+with more of them rank higher. (Plain `websearch_to_tsquery` would require every word of the question.)
+Operators typed in the question, such as quotes or `-`, are ignored.
+
+**Limits.** PostgreSQL has no Bulgarian stemmer, so the `simple` configuration is used: words only match in
+the same form ("закон" doesn't match "закона"). The vector search covers the other forms. Hybrid search is
+off by default until it has been evaluated on the datasets; run the evaluation with `--hybrid` to compare.
+
+Migration `0007` fills `content_tsv` for the existing chunks while it runs (it rewrites `document_chunks`
+once), and PostgreSQL keeps it up to date for new chunks. No re-ingest is needed.
+
+## Tests
+
+Unit tests for the keyword query, the fusion and the hybrid retriever. They need no database, models or
+Ollama:
+
+```bash
+python -m pytest tests
+```
 
 ## Ingest a folder of documents
 
@@ -584,6 +629,7 @@ Without `--rerank` the runner uses plain vector search, as the app did before th
 | `--top-k N` | Number of chunks the model gets (default 3). |
 | `--rerank` | Rerank with `bge-reranker-v2-m3`, as the app does. |
 | `--candidates N` | With `--rerank`: chunks the search fetches for the reranker (default 8). |
+| `--hybrid` | Hybrid search (vector + keyword, fused with RRF), as the app's Hybrid search setting. |
 | `--label TEXT` | Added to the run name, for example `rerank` gives `baseline-bg-rerank`. |
 | `--predict-only` | Answer the questions without judging them. |
 | `--experiment NAME` | MLflow experiment (default `rag-baseline`). |

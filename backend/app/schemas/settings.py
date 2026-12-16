@@ -10,6 +10,8 @@ class SettingsResponse(BaseModel):
     rerank_enabled: bool
     # False when the server runs without the reranker (RERANK_ENABLED=0): the switch then has no effect
     rerank_available: bool
+    # Vector search and keyword search, fused (Reciprocal Rank Fusion), before the reranker
+    hybrid_enabled: bool
     # The prompt in use: the user's own, or the default
     system_prompt: str
     default_system_prompt: str
@@ -21,6 +23,7 @@ class SettingsUpdate(BaseModel):
     """Only the fields that are present change."""
     top_k: Optional[int] = Field(default=None, ge=1, le=10)
     rerank_enabled: Optional[bool] = None
+    hybrid_enabled: Optional[bool] = None
     system_prompt: Optional[str] = Field(default=None, max_length=4000, description="Empty or the default prompt resets it")
     answer_model: Optional[str] = Field(default=None, description="An installed model; the default model's name resets it")
 
