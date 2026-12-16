@@ -64,7 +64,7 @@ from llama_index.core.schema import MetadataMode
 from llama_index.llms.ollama import Ollama
 
 from app.dependencies import DatabasePool
-from app.services.chat_service import HybridRetriever, PgVectorRetriever, build_chat_engine
+from app.services.chat_service import HybridRetriever, PgVectorRetriever, build_chat_engine, rerank_candidates
 from app.services.embeddings import EMBED_MODEL, build_embed_model
 from app.services.ingestion_service import CHUNK_SETTINGS
 from app.services.hybrid_search import HYBRID_CANDIDATES, RRF_K
@@ -410,7 +410,7 @@ def run(args):
             "top_k": args.top_k,  # chunks the LLM gets
             "reranker": RERANK_MODEL if args.rerank else "none",
             "retrieval": f"hybrid (vector + keyword, RRF k={RRF_K}, {HYBRID_CANDIDATES} each)" if args.hybrid else "vector",
-            "retrieval_candidates": max(args.candidates, args.top_k) if args.rerank else args.top_k,
+            "retrieval_candidates": rerank_candidates(args.top_k, args.candidates) if args.rerank else args.top_k,
             # The settings in the code now. Re-ingest after changing them (scripts/reingest.py),
             # or the stored chunks don't match what is logged here.
             **{f"chunk_{k}": v for k, v in CHUNK_SETTINGS.items()},
@@ -479,7 +479,7 @@ def main():
     parser.add_argument("--top-k", type=int, default=3, help="chunks the LLM gets")
     parser.add_argument("--rerank", action="store_true", help=f"rerank with {RERANK_MODEL}, as the app does")
     parser.add_argument("--candidates", type=int, default=RERANK_CANDIDATES,
-                        help="chunks the vector search fetches for the reranker (with --rerank)")
+                        help="minimum chunks the reranker chooses from (with --rerank); 2 x top-k if that is more")
     parser.add_argument("--hybrid", action="store_true",
                         help="hybrid search (vector + keyword, fused with RRF), as the app's hybrid search setting")
     parser.add_argument("--label", default="", help="added to the run name, e.g. chunk-overlap")

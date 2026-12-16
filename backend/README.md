@@ -19,8 +19,8 @@ The web interface is in [`../frontend`](../frontend/README.md).
 | **PostgreSQL + pgvector** | Stores users, documents, chunks with their embeddings (1024 dimensions), chats and settings. |
 | **Parsers** | Turn DOCX and PDF files into paragraphs, headings and table rows. |
 | **Chunking** | Splits at headings first. Long sections are also split where the topic changes, measured with embeddings. Chunks aim for 300–1200 characters. Each chunk starts with a `document title > section` line and repeats up to 15% of the previous chunk of the same section. |
-| **Retrieval** | Exact cosine similarity search over the chunks the user is allowed to search. It fetches 8 candidate chunks. |
-| **Hybrid search** (optional, per user) | Runs the vector search and a PostgreSQL full-text (keyword) search, 20 chunks each, and merges the two lists with Reciprocal Rank Fusion. The best 8 fused chunks go on to the reranker. See [Hybrid search](#hybrid-search). |
+| **Retrieval** | Exact cosine similarity search over the chunks the user is allowed to search. It fetches 8 candidate chunks (2 × `top_k` when `top_k` is above 4). |
+| **Hybrid search** (optional, per user) | Runs the vector search and a PostgreSQL full-text (keyword) search, 20 chunks each, and merges the two lists with Reciprocal Rank Fusion. The best 8 fused chunks (2 × `top_k` when `top_k` is above 4) go on to the reranker. See [Hybrid search](#hybrid-search). |
 | **Reranking** | A cross-encoder (`bge-reranker-v2-m3`) reads the question together with each candidate and keeps the best `top_k` (default 4) for the answer. |
 | **Chat engine** | LlamaIndex condense-plus-context: rewrites a follow-up into a standalone question, retrieves chunks, and answers only from them, in the question's language. |
 
@@ -283,7 +283,7 @@ as `uploaded_only` instead of `indexed`.
 | Field | Default | Meaning |
 |---|---|---|
 | `question` | required | At least 2 characters. |
-| `top_k` | your setting (`4`) | Number of chunks the model gets (1–10). With the reranker on, the search fetches 8 (or `top_k`, if larger) and the reranker keeps the best `top_k`. With hybrid search on, those 8 are the best of the fused list. |
+| `top_k` | your setting (`4`) | Number of chunks the model gets (1–10). With the reranker on, the search fetches 8 chunks, or 2 × `top_k` if that is more (20 for `top_k` 10), and the reranker keeps the best `top_k`. With hybrid search on, those are the best of the fused list. |
 | `document_ids` | all documents | Search only these documents (ids from `GET /documents`, at most 200). |
 | `regenerate` | `false` | Replace the answer to the last question. Send the same question again. |
 
@@ -377,7 +377,8 @@ question runs both:
 3. **Fusion**: Reciprocal Rank Fusion. Each chunk scores `1 / (60 + rank)` in each list it appears in, summed.
    Only ranks count, because cosine similarity and `ts_rank_cd` are on different scales. A chunk that both
    searches found usually comes first.
-4. **Reranking**: the best 8 fused chunks go to `bge-reranker-v2-m3`, which keeps the best `top_k`. With the
+4. **Reranking**: the best 8 fused chunks (or 2 × `top_k`, if that is more) go to `bge-reranker-v2-m3`, which
+   keeps the best `top_k`. With the
    reranker off, the best `top_k` fused chunks are used directly.
 
 Both searches only look at the user's own documents, and at the chat's selected documents if any.
@@ -628,7 +629,7 @@ Without `--rerank` the runner uses plain vector search, as the app did before th
 | `--ids a,b,c` | Only these question ids. |
 | `--top-k N` | Number of chunks the model gets (default 3). |
 | `--rerank` | Rerank with `bge-reranker-v2-m3`, as the app does. |
-| `--candidates N` | With `--rerank`: chunks the search fetches for the reranker (default 8). |
+| `--candidates N` | With `--rerank`: the least number of chunks the reranker chooses from (default 8); 2 × `--top-k` if that is more. |
 | `--hybrid` | Hybrid search (vector + keyword, fused with RRF), as the app's Hybrid search setting. |
 | `--label TEXT` | Added to the run name, for example `rerank` gives `baseline-bg-rerank`. |
 | `--predict-only` | Answer the questions without judging them. |

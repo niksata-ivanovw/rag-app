@@ -19,7 +19,7 @@ except ImportError:
 
 from llama_index.core.schema import QueryBundle  # noqa: E402
 
-from app.services.chat_service import HybridRetriever  # noqa: E402
+from app.services.chat_service import HybridRetriever, rerank_candidates  # noqa: E402
 
 
 def chunk(chunk_id, score=0.5):
@@ -169,3 +169,17 @@ def test_hybrid_retriever_fetches_at_least_candidates_per_search():
     service = FakeService([], [])
     HybridRetriever(service, user_id=1, top_k=10, reranker=FakeReranker(), candidates=30).retrieve(QueryBundle("q"))
     assert service.calls[0]["top_k"] == 30
+
+
+@pytest.mark.parametrize("top_k, expected", [(1, 8), (4, 8), (5, 10), (10, 20)])
+def test_reranker_gets_8_or_twice_top_k(top_k, expected):
+    assert rerank_candidates(top_k) == expected
+
+
+def test_reranker_still_has_chunks_to_drop_at_top_k_10():
+    vector = [chunk(i) for i in range(1, 21)]
+    keyword = [chunk(i) for i in range(21, 41)]
+    reranker = FakeReranker()
+    retriever = HybridRetriever(FakeService(vector, keyword), user_id=1, top_k=10, reranker=reranker)
+    assert len(retrieve(retriever)) == 10
+    assert len(reranker.seen) == 20
