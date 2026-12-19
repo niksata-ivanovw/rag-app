@@ -658,14 +658,20 @@ One run per configuration, December 2026, `multilingual-e5-large`, answers by `q
 | `run1-baseline-bg-92q`: no overlap, top 3 | bg | 0.61 | 0.88 | 0.60 | 0.72 |
 | `baseline-bg-run2-overlap-title`: overlap and title headers, top 3 | bg | 0.88 | 0.88 | 0.84 | 1.00 |
 | `baseline-bg-run3-rerank`: plus reranker, best 4 of 8 | bg | 0.96 | 0.95 | 0.94 | 1.00 |
+| `baseline-bg-hybrid-rerank`: plus hybrid search (`--hybrid`) | bg | 0.93 | 0.89 | 0.96 | 1.00 |
 | `baseline-mini_wikipedia-e5`: no overlap, top 3 | mini_wikipedia | 0.98 | 0.95 | 0.95 | 1.00 |
 | `baseline-mini_wikipedia-run2-overlap-title` | mini_wikipedia | 1.00 | 0.94 | 0.96 | 1.00 |
 | `baseline-mini_wikipedia-run3-rerank` | mini_wikipedia | 0.98 | 0.95 | 0.99 | 1.00 |
+| `baseline-mini_wikipedia-hybrid-rerank` | mini_wikipedia | 1.00 | 0.97 | 0.99 | 1.00 |
 
 - With 92 questions, differences under about 5 points are within the noise. The English set is too easy to
   show an effect.
 - The `bg` hit rate is 1.00 again after the title headers. Most questions name the author, and the header puts
   that name in every chunk. Questions that don't name their subject would show more.
+- Hybrid search made no clear difference on either set, so it stays off by default. On `bg`, only one of the
+  4 new correctness failures was a retrieval miss (bg-017); 4 of the 7 new faithfulness failures had the same
+  context as run 3, so they come from the answer model or the judge. A question set with exact names, numbers
+  and rare terms would test it better.
 - Run 1 used the old chunks. Both eval accounts now hold chunks made with the current `CHUNK_SETTINGS`.
 
 ---
