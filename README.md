@@ -20,7 +20,9 @@ question, whichever interface language you choose.
 - **Search scope:** search all documents or just the ones you pick.
 - **Multiple chats:** streamed answers, follow-up questions, stop and regenerate. Chats are saved, can be
   renamed or deleted, and each has its own search scope.
-- **Settings:** passages per question, reranking, the system prompt and the answer model, which can be
+- **Hybrid search (optional):** combines search by meaning with search by exact words, which helps with
+  names, numbers and rare terms.
+- **Settings:** passages per question, hybrid search, reranking, the system prompt and the answer model, which can be
   installed from the app.
 - **Statistics:** your usage and the latest evaluation scores.
 - **Look:** light and dark theme, Bulgarian and English interface.
@@ -44,7 +46,8 @@ passage starts with its document title and section, and repeats a little of the 
 
 **When you ask a question**, it turns a follow-up into a standalone question if needed, finds the 8 most similar
 passages among your documents, lets a reranker pick the 4 that best answer the question, and streams an answer
-based on them. You can change the number of passages, the reranker and the model in Settings.
+based on them. With hybrid search on, it also runs a keyword search and merges both result lists before the
+reranker. You can change the number of passages, hybrid search, the reranker and the model in Settings.
 
 | Layer | Technology |
 |---|---|

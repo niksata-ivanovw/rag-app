@@ -11,6 +11,8 @@ class ChunkSource(BaseModel):
     chunk_index: Optional[int] = None
     section: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    # document_chunks.id, so hybrid search can tell when both searches found the same chunk; not sent to clients
+    chunk_id: Optional[int] = Field(default=None, exclude=True)
 
 class QueryRequest(BaseModel):
     session_id: int = Field(..., description="Чатът, към който принадлежи въпросът (от POST /sessions или GET /sessions)")

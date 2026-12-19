@@ -13,6 +13,7 @@ class UserSettings:
     rerank_enabled: bool = True
     system_prompt: str = ""  # "" = the default prompt (chat_service.SYSTEM_PROMPT)
     answer_model: Optional[str] = None  # None = the server's default model
+    hybrid_enabled: bool = False  # vector + keyword search fused with RRF (app/services/hybrid_search.py)
 
 
 def get(db_pool: DatabasePool, user_id: int) -> UserSettings:
@@ -20,7 +21,7 @@ def get(db_pool: DatabasePool, user_id: int) -> UserSettings:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT top_k, rerank_enabled, system_prompt, answer_model FROM user_settings WHERE user_id = %s",
+                "SELECT top_k, rerank_enabled, system_prompt, answer_model, hybrid_enabled FROM user_settings WHERE user_id = %s",
                 (user_id,),
             )
             row = cur.fetchone()
@@ -35,14 +36,16 @@ def save(db_pool: DatabasePool, user_id: int, settings: UserSettings) -> UserSet
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO user_settings (user_id, top_k, rerank_enabled, system_prompt, answer_model)
-                VALUES (%s, %s, %s, %s, %s)
+                INSERT INTO user_settings (user_id, top_k, rerank_enabled, system_prompt, answer_model, hybrid_enabled)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 ON CONFLICT (user_id) DO UPDATE
                 SET top_k = EXCLUDED.top_k, rerank_enabled = EXCLUDED.rerank_enabled,
                     system_prompt = EXCLUDED.system_prompt, answer_model = EXCLUDED.answer_model,
+                    hybrid_enabled = EXCLUDED.hybrid_enabled,
                     updated_at = now()
                 """,
-                (user_id, settings.top_k, settings.rerank_enabled, settings.system_prompt, settings.answer_model),
+                (user_id, settings.top_k, settings.rerank_enabled, settings.system_prompt, settings.answer_model,
+                 settings.hybrid_enabled),
             )
         conn.commit()
         return settings

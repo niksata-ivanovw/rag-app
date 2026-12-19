@@ -21,6 +21,7 @@ def _response(request: Request, s: user_settings.UserSettings) -> SettingsRespon
         top_k=s.top_k,
         rerank_enabled=s.rerank_enabled,
         rerank_available=request.app.state.reranker is not None,
+        hybrid_enabled=s.hybrid_enabled,
         system_prompt=s.system_prompt or SYSTEM_PROMPT,
         default_system_prompt=SYSTEM_PROMPT,
         answer_model=s.answer_model or llm_models.DEFAULT_ANSWER_MODEL,

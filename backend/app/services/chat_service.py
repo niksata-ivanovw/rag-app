@@ -11,6 +11,7 @@ from llama_index.core.memory import ChatMemoryBuffer
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 
 from app.schemas.query import ChunkSource
+from app.services.hybrid_search import HYBRID_CANDIDATES, RRF_K, rrf_fuse
 from app.services.reranker import RERANK_CANDIDATES, Reranker
 from app.services.retriever import VectorRetrieverService
 
@@ -69,10 +70,20 @@ def filter_history_by_scope(history: List[ChatMessage], scope: Optional[List[int
     return kept
 
 
+# The reranker chooses from at least this many candidates per chunk it keeps, so it always has something to
+# filter out: with top_k 4 it scores 8 chunks (RERANK_CANDIDATES), with top_k 10 it scores 20.
+CANDIDATES_PER_RESULT = 2
+
+
+def rerank_candidates(top_k: int, minimum: int = RERANK_CANDIDATES) -> int:
+    """How many chunks go to the reranker to keep `top_k`: `minimum`, or 2 x top_k if that is more."""
+    return max(minimum, CANDIDATES_PER_RESULT * top_k)
+
+
 class PgVectorRetriever(BaseRetriever):
     """
     Adapts VectorRetrieverService (pgvector search) to the LlamaIndex retriever interface.
-    With a reranker, the search fetches `candidates` chunks and the reranker keeps the best `top_k`;
+    With a reranker, the search fetches rerank_candidates(top_k) chunks and the reranker keeps the best `top_k`;
     without one, the search returns `top_k` chunks directly.
     """
 
@@ -91,7 +102,7 @@ class PgVectorRetriever(BaseRetriever):
         self._top_k = top_k
         self._document_ids = document_ids
         self._reranker = reranker
-        self._candidates = max(candidates, top_k)
+        self._candidates = rerank_candidates(top_k, candidates)
 
     def _retrieve(self, query_bundle: QueryBundle) -> List[NodeWithScore]:
         sources = self._service.search(
@@ -102,10 +113,67 @@ class PgVectorRetriever(BaseRetriever):
         )
         if self._reranker:
             sources = self._reranker.rerank(query_bundle.query_str, sources, self._top_k)
-        return [
-            NodeWithScore(node=TextNode(text=s.content, metadata=s.metadata), score=s.similarity_score)
-            for s in sources
-        ]
+        return sources_to_nodes(sources)
+
+
+# Scores that hybrid search adds to a chunk's metadata: shown in the app, but not given to the LLM
+_HYBRID_SCORE_KEYS = ["rrf_score", "keyword_score"]
+
+
+def sources_to_nodes(sources: List[ChunkSource]) -> List[NodeWithScore]:
+    return [
+        NodeWithScore(
+            node=TextNode(text=s.content, metadata=s.metadata, excluded_llm_metadata_keys=list(_HYBRID_SCORE_KEYS)),
+            score=s.similarity_score,
+        )
+        for s in sources
+    ]
+
+
+class HybridRetriever(BaseRetriever):
+    """
+    Hybrid search, with the same interface as PgVectorRetriever:
+      1. the vector search and the keyword search each return `per_search` chunks (default 20),
+      2. Reciprocal Rank Fusion merges the two lists (app/services/hybrid_search.py),
+      3. with a reranker, the best rerank_candidates(top_k) fused chunks (8, or 2 x top_k if more) are reranked
+         and the best `top_k` kept;
+         without one, the best `top_k` fused chunks are used directly.
+    Each chunk keeps its cosine similarity in similarity_score; metadata gets "rrf_score",
+    "keyword_score" (if the keyword search found it) and "rerank_score" (if reranked).
+    """
+
+    def __init__(
+        self,
+        service: VectorRetrieverService,
+        user_id: int,
+        top_k: int = 3,
+        document_ids: Optional[List[int]] = None,
+        reranker: Optional[Reranker] = None,
+        candidates: int = RERANK_CANDIDATES,
+        per_search: int = HYBRID_CANDIDATES,
+        rrf_k: int = RRF_K,
+    ):
+        super().__init__()
+        self._service = service
+        self._user_id = user_id
+        self._top_k = top_k
+        self._document_ids = document_ids
+        self._reranker = reranker
+        self._candidates = rerank_candidates(top_k, candidates)
+        self._per_search = max(per_search, self._candidates)
+        self._rrf_k = rrf_k
+
+    def _retrieve(self, query_bundle: QueryBundle) -> List[NodeWithScore]:
+        question = query_bundle.query_str
+        vector_hits, keyword_hits = self._service.hybrid_search(
+            question, user_id=self._user_id, top_k=self._per_search, document_ids=self._document_ids,
+        )
+        fused = rrf_fuse([vector_hits, keyword_hits], k=self._rrf_k)
+        if self._reranker:
+            sources = self._reranker.rerank(question, fused[: self._candidates], self._top_k)
+        else:
+            sources = fused[: self._top_k]
+        return sources_to_nodes(sources)
 
 
 def node_to_source(node: NodeWithScore) -> ChunkSource:

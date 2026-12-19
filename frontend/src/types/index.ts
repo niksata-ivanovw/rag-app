@@ -141,6 +141,8 @@ export interface UserSettings {
   rerank_enabled: boolean;
   /** false when the server runs without the reranker, so the switch has no effect */
   rerank_available: boolean;
+  /** vector search and keyword search, fused, before the reranker */
+  hybrid_enabled: boolean;
   /** The prompt in use: the user's own, or the default one */
   system_prompt: string;
   default_system_prompt: string;
@@ -150,7 +152,7 @@ export interface UserSettings {
 }
 
 /** PATCH /settings: only the fields that change */
-export type SettingsUpdate = Partial<Pick<UserSettings, 'top_k' | 'rerank_enabled' | 'system_prompt' | 'answer_model'>>;
+export type SettingsUpdate = Partial<Pick<UserSettings, 'top_k' | 'hybrid_enabled' | 'rerank_enabled' | 'system_prompt' | 'answer_model'>>;
 
 export interface ModelItem {
   name: string;

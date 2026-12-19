@@ -29,6 +29,7 @@ Usage (from backend/):
     .venv/bin/python evaluation/run_baseline.py --dataset bg --ids bg-001,bg-033          # pilot
     .venv/bin/python evaluation/run_baseline.py --dataset mini_wikipedia --predict-only   # no judge
     .venv/bin/python evaluation/run_baseline.py --dataset bg --rerank --top-k 4 --label rerank   # as the app
+    .venv/bin/python evaluation/run_baseline.py --dataset bg --hybrid --rerank --top-k 4 --label hybrid-rerank
 """
 import argparse
 import gc
@@ -63,9 +64,10 @@ from llama_index.core.schema import MetadataMode
 from llama_index.llms.ollama import Ollama
 
 from app.dependencies import DatabasePool
-from app.services.chat_service import PgVectorRetriever, build_chat_engine
+from app.services.chat_service import HybridRetriever, PgVectorRetriever, build_chat_engine, rerank_candidates
 from app.services.embeddings import EMBED_MODEL, build_embed_model
 from app.services.ingestion_service import CHUNK_SETTINGS
+from app.services.hybrid_search import HYBRID_CANDIDATES, RRF_K
 from app.services.reranker import RERANK_CANDIDATES, RERANK_MODEL, build_reranker
 from app.services.retriever import VectorRetrieverService
 from eval_accounts import ACCOUNTS
@@ -153,8 +155,11 @@ def check_corpus(dataset: str, corpus: dict[str, int], questions: list[dict]) ->
 class Pipeline:
     """The app's chat engine for one account: single turn, all of the account's documents."""
 
-    def __init__(self, user_id: int, top_k: int, rerank: bool = False, candidates: int = RERANK_CANDIDATES):
+    def __init__(self, user_id: int, top_k: int, rerank: bool = False, candidates: int = RERANK_CANDIDATES,
+                 hybrid: bool = False):
         self.user_id = user_id
+        # As the app's "hybrid search" setting: vector + keyword search fused with RRF before the reranker
+        self.retriever_class = HybridRetriever if hybrid else PgVectorRetriever
         self.top_k = top_k
         self.candidates = candidates
         self.retriever_service = VectorRetrieverService(DatabasePool(), build_embed_model())
@@ -165,7 +170,7 @@ class Pipeline:
 
     @mlflow.trace(name="predict")
     def predict(self, question: str) -> dict:
-        retriever = PgVectorRetriever(self.retriever_service, user_id=self.user_id, top_k=self.top_k,
+        retriever = self.retriever_class(self.retriever_service, user_id=self.user_id, top_k=self.top_k,
                                       reranker=self.reranker, candidates=self.candidates)
         engine = build_chat_engine(retriever, self.llm, history=[], condense_llm=self.llm)
         response = engine.chat(question)
@@ -376,7 +381,7 @@ def run(args):
             raise SystemExit(f"Not every id was found once in the {args.dataset} questions: {wanted}")
     user_id, corpus = find_corpus(eval_email(args.dataset))
     unexpected = check_corpus(args.dataset, corpus, questions)
-    pipeline = Pipeline(user_id, args.top_k, args.rerank, args.candidates)
+    pipeline = Pipeline(user_id, args.top_k, args.rerank, args.candidates, args.hybrid)
 
     if args.predict_only:
         run_type, judge_name = "predict-only", "none"
@@ -404,7 +409,8 @@ def run(args):
             "judge_is_generator": "yes" if judge_name.endswith(LLM_MODEL) else "no",
             "top_k": args.top_k,  # chunks the LLM gets
             "reranker": RERANK_MODEL if args.rerank else "none",
-            "retrieval_candidates": max(args.candidates, args.top_k) if args.rerank else args.top_k,
+            "retrieval": f"hybrid (vector + keyword, RRF k={RRF_K}, {HYBRID_CANDIDATES} each)" if args.hybrid else "vector",
+            "retrieval_candidates": rerank_candidates(args.top_k, args.candidates) if args.rerank else args.top_k,
             # The settings in the code now. Re-ingest after changing them (scripts/reingest.py),
             # or the stored chunks don't match what is logged here.
             **{f"chunk_{k}": v for k, v in CHUNK_SETTINGS.items()},
@@ -473,7 +479,9 @@ def main():
     parser.add_argument("--top-k", type=int, default=3, help="chunks the LLM gets")
     parser.add_argument("--rerank", action="store_true", help=f"rerank with {RERANK_MODEL}, as the app does")
     parser.add_argument("--candidates", type=int, default=RERANK_CANDIDATES,
-                        help="chunks the vector search fetches for the reranker (with --rerank)")
+                        help="minimum chunks the reranker chooses from (with --rerank); 2 x top-k if that is more")
+    parser.add_argument("--hybrid", action="store_true",
+                        help="hybrid search (vector + keyword, fused with RRF), as the app's hybrid search setting")
     parser.add_argument("--label", default="", help="added to the run name, e.g. chunk-overlap")
     parser.add_argument("--limit", type=int, default=None, help="only the first N questions (pilot)")
     parser.add_argument("--ids", help="only these question ids, comma-separated (pilot)")
