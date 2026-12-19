@@ -65,7 +65,8 @@ backend/
 │   ├── batch_ingest.py          # Ingests a folder of documents for one user
 │   ├── reingest.py              # Rebuilds chunks and vectors from the stored files
 │   ├── build_mini_wikipedia_subset.py  # Builds the English evaluation data
-│   └── build_bg_wikipedia_docs.py      # Adds Bulgarian Wikipedia articles to the Bulgarian evaluation data
+│   ├── build_bg_wikipedia_docs.py      # Adds Bulgarian Wikipedia articles to the Bulgarian evaluation data
+│   └── build_bg_wiki_docs.py           # Builds the second Bulgarian evaluation set: 70 articles on many topics
 └── requirements.txt
 ```
 

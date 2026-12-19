@@ -29,6 +29,7 @@ Usage (from backend/; needs Ollama):
     .venv/bin/python evaluation/generate_testset.py --dataset bg --size 6 --only РЕГЛАМЕНТ --tag pdf
     .venv/bin/python evaluation/generate_testset.py --dataset bg --size 75 --tag wiki --chunked \\
         --only "Уикипедия - Никола Вапцаров|Уикипедия - Атанас Далчев|Уикипедия - Елин Пелин|..."
+    .venv/bin/python evaluation/generate_testset.py --dataset bg_wiki --size 140 --chunked --per-document 2
     .venv/bin/python evaluation/generate_testset.py --dataset bg --apply-review
 """
 import argparse
@@ -77,6 +78,27 @@ LLM_CONTEXT = (
 )
 
 
+# bg_wiki covers many topics, so it needs general readers, and questions about one checkable fact: the
+# answer model knows a lot of Wikipedia in general terms, but seldom an exact year, number or name.
+# In Bulgarian: ask one question about one concrete fact from the text (a date, year, number, name or
+# place); name the subject; no "in the text"; the answer is one short sentence.
+WIKI_PERSONAS = [
+    ("Ученик", "Ученик, който подготвя доклад и търси точни факти: дати, числа, имена."),
+    ("Журналист", "Журналист, който проверява конкретни факти, преди да ги публикува."),
+    ("Любознателен читател", "Читател, който иска бърз и точен отговор на конкретен въпрос."),
+]
+WIKI_LLM_CONTEXT = (
+    "Напиши въпроса и отговора изцяло на български език. "
+    "Задай само един въпрос за един конкретен факт от текста: дата, година, число, име на човек или място. "
+    "Избирай по-малко известен факт, чийто отговор е еднозначен. Не питай за мнения, причини или обобщения. "
+    "Въпросът трябва да е разбираем сам по себе си: назови за кого или за какво се отнася. "
+    "Не използвай изрази като „в текста“, „в контекста“ или „в документа“. "
+    "Отговорът трябва да е едно кратко изречение само с този факт."
+)
+# dataset -> (personas, instructions); other datasets use the literature ones above
+PROFILES = {"bg_wiki": (WIKI_PERSONAS, WIKI_LLM_CONTEXT)}
+
+
 def load_documents(folder: Path) -> list[Document]:
     documents = []
     for path in sorted(folder.iterdir()):
@@ -116,6 +138,14 @@ def passages(path: Path) -> list[str]:
     return out
 
 
+def pick_passages(all_passages: list[str], limit: int) -> list[str]:
+    """At most `limit` random passages of one document, those with a number in them first (0 = all)."""
+    if not limit or len(all_passages) <= limit:
+        return all_passages
+    shuffled = random.sample(all_passages, len(all_passages))
+    return sorted(shuffled, key=lambda text: not any(c.isdigit() for c in text))[:limit]
+
+
 def context_sources(graph) -> dict[str, str]:
     """
     Maps the text of every passage in the knowledge graph to the file it was split from, using the
@@ -146,7 +176,7 @@ def source_files(contexts: list[str], sources: dict[str, str]) -> list[str]:
 
 
 def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "", tag: str = "",
-             chunked: bool = False):
+             chunked: bool = False, per_document: int = 0):
     import httpx
     from ollama import AsyncClient
     from app.services.embeddings import build_embed_model
@@ -187,6 +217,7 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
         return Adjusted
 
     random.seed(SEED)
+    personas, llm_context = PROFILES.get(folder.name, (PERSONAS, LLM_CONTEXT))
     wanted = only.split("|")  # "a|b": files whose name contains a or b
     documents = [d for d in load_documents(ROOT / "eval_documents" / folder.name)
                  if any(w in d.metadata["file_name"] for w in wanted)]
@@ -208,7 +239,7 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
         async_client=AsyncClient(host=OLLAMA_URL, timeout=600.0, **no_reuse),
     )
     embeddings = build_embed_model()
-    generator = TestsetGenerator.from_llama_index(llm, embeddings, llm_context=LLM_CONTEXT)
+    generator = TestsetGenerator.from_llama_index(llm, embeddings, llm_context=llm_context)
 
     # One request at a time: a single local Ollama can't serve Ragas's default of 16 in parallel
     run_config = RunConfig(max_workers=1, timeout=900, max_retries=3, seed=SEED)
@@ -223,7 +254,8 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
         graph = KnowledgeGraph(nodes=[
             Node(type=NodeType.CHUNK, properties={"page_content": text, "document_metadata": d.metadata})
             for d in documents
-            for text in passages(ROOT / "eval_documents" / folder.name / d.metadata["file_name"])
+            for text in pick_passages(
+                passages(ROOT / "eval_documents" / folder.name / d.metadata["file_name"]), per_document)
         ])
         print(f"{len(graph.nodes)} passages")
         ner = NERExtractor(llm=generator.llm, filter_nodes=lambda node: node.type == NodeType.CHUNK)
@@ -242,13 +274,13 @@ def generate(folder: Path, size: int, reuse_graph: bool = False, only: str = "",
         graph.save(graph_path)
     generator.knowledge_graph = graph
     if chunked:
-        generator.persona_list = [Persona(name=n, role_description=r) for n, r in PERSONAS]
+        generator.persona_list = [Persona(name=n, role_description=r) for n, r in personas]
 
     # Ragas's default mix: equal shares of the types the graph supports (multi-hop needs related passages)
     # --chunked: one passage per question only; there are no summaries for the multi-hop types
     classes = (SingleHopSpecificQuerySynthesizer,) if chunked else (
         SingleHopSpecificQuerySynthesizer, MultiHopAbstractQuerySynthesizer, MultiHopSpecificQuerySynthesizer)
-    candidates = [adjusted(cls)(llm=generator.llm, llm_context=LLM_CONTEXT) for cls in classes]
+    candidates = [adjusted(cls)(llm=generator.llm, llm_context=llm_context) for cls in classes]
     usable = []
     for synthesizer in candidates:
         try:
@@ -330,6 +362,9 @@ def main():
     parser.add_argument("--only", default="", help="use only the files whose name contains this text ('a|b': a or b)")
     parser.add_argument("--chunked", action="store_true",
                         help="split long documents into passages; single-hop questions, 8k context")
+    parser.add_argument("--per-document", type=int, default=0,
+                        help="with --chunked: use at most N passages of each document, so that long documents "
+                             "don't get most of the questions")
     parser.add_argument("--tag", default="", help="suffix for the output files of an extra run")
     parser.add_argument("--force", action="store_true", help="overwrite an existing testset_raw.jsonl")
     args = parser.parse_args()
@@ -343,7 +378,8 @@ def main():
     raw_path = folder / (f"testset_raw_{args.tag}.jsonl" if args.tag else "testset_raw.jsonl")
     if raw_path.exists() and not args.force:
         raise SystemExit(f"{raw_path} exists. A new run would give other questions; use --force to replace it.")
-    rows, failed = generate(folder, args.size, args.reuse_graph, args.only, args.tag, args.chunked)
+    rows, failed = generate(folder, args.size, args.reuse_graph, args.only, args.tag, args.chunked,
+                            args.per_document)
     write_jsonl(raw_path, rows)
     print(f"Wrote {len(rows)} samples to {raw_path} ({failed} failed to generate). Review them next.")
 
